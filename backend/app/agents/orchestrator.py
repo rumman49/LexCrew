@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional
 from app.agents import connectors, events, registry, review
 from app.agents.evidence import EvidenceStore, ablated, general_mode, sources_block
 from app.agents.llm import RunCancelled, RunContext
+from app.agents.answer_plan import QuestionProfile, prompt_item_count
 from app.agents.answer_style import format_answer, important_block, normalize_style
 from app.agents.reasoning import compose_answer, run_analysis, run_compliance, run_explainer, run_opposing, run_scribe
 from app.agents.extractive import extractive_claims, metadata_claims, scope_gate
@@ -139,7 +140,8 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
     gset = registry.global_settings()
     ctx.emit("supervisor", "plan_started", "working", "Creating the execution plan", input_summary=_clip(q))
     tp = time.time()
-    plan = supervisor_plan(q, ctx)
+    plan = supervisor_plan(q, ctx, style=style)
+    profile = QuestionProfile.from_dict(plan.get("profile"))
     ctx.emit("supervisor", "plan_created", "completed", "Execution plan ready", duration_ms=(time.time() - tp) * 1000,
              output_summary=f"Agents: {', '.join(plan['agents']) or 'none'}; topics: {', '.join(plan['topics'])}; "
                             f"planner: {plan['planner']}", plan=plan["agents"], sub_questions=len(plan["sub_questions"]),
@@ -170,7 +172,7 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
     ctx.emit("legal_analysis", "started", "working", "Combining legal evidence", parent="supervisor",
              evidence_count=len(store.items),
              input_summary=f"{len(store.items)} evidence items from {len(plan['agents'])} research agent(s)")
-    draft = run_analysis(ctx, q, store, wants_judgments=plan["wants_case_law"])
+    draft = run_analysis(ctx, q, store, wants_judgments=plan["wants_case_law"], style=style, profile=profile)
     ctx.check_cancel()
     if draft is None:
         # The model gave no usable output: continue with claims quoted from the evidence itself (still verified below).
@@ -198,7 +200,8 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
         ctx.emit("legal_analysis", "handoff", "completed", "Draft sent for review", to="opposing_counsel")
         ctx.emit("opposing_counsel", "started", "working", "Reviewing counterarguments", parent="legal_analysis",
                  input_summary=f"{len(draft.claims)} draft claim(s)")
-        objections = run_opposing(ctx, q, store, draft.claims, plan["wants_case_law"])
+        objections = run_opposing(ctx, q, store, draft.claims, plan["wants_case_law"],
+                                  n_items=prompt_item_count(profile, style, len(store.items)))
         hi = sum(o.severity == "high" for o in objections)
         ctx.emit("opposing_counsel", "completed", "completed", "Counterarguments reviewed", parent="legal_analysis",
                  duration_ms=(time.time() - to) * 1000,
@@ -210,7 +213,8 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
         ctx.emit("opposing_counsel", "handoff", "completed", "Objections returned to analysis", to="legal_analysis")
         ctx.emit("legal_analysis", "revision_started", "working", "Revising the draft after objections",
                  parent="opposing_counsel", input_summary=f"{len(objections)} objection(s)")
-        revised = run_analysis(ctx, q, store, prior=draft.claims, objections=objections, wants_judgments=plan["wants_case_law"])
+        revised = run_analysis(ctx, q, store, prior=draft.claims, objections=objections, wants_judgments=plan["wants_case_law"],
+                               style=style, profile=profile)
         kept = False
         if revised:
             ok0, bad0 = verify_claims(draft.claims, store.items, q)
@@ -244,7 +248,9 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
         verified = meta_ok + [v for v in verified if v.claim.text not in {m.claim.text for m in meta_ok}]
     if not verified:
         # Nothing the model drafted survived verification: quote the evidence itself (same verifier, no new facts).
-        xclaims = extractive_claims(q, store.top(PROMPT_ITEMS_FALLBACK))
+        depth = {"short": 2, "long": 4}.get(style or "", 3) + (3 if profile.wants_all else 0)
+        xclaims = extractive_claims(q, store.top(PROMPT_ITEMS_FALLBACK + (2 if style == "long" or profile.parts else 0)),
+                                    max_items=2 + (1 if style == "long" else 0) + len(profile.parts), per_item=depth)
         for i, c in enumerate(xclaims, 1):
             c.claim_id = c.claim_id or f"X{i}"
         fb_ok, fb_bad = verify_claims(xclaims, store.items, q)
@@ -304,19 +310,22 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
     ctx.check_cancel()
     lang = plan.get("language") if plan.get("language") in ("hindi", "hinglish") else "english"
     src_block = sources_block(used) if (general_mode() and used) else ""
+    base["answer_profile"] = {**profile.as_dict(), "style": style, "top_k": plan.get("top_k")}
+    ev_by_id = {e.id: e for e in used}
     if style is None:
         answer = compose_answer(verified, comp["answer_notes"])
         if src_block:
             answer += "\n\n" + src_block
     else:
-        answer = format_answer(verified, comp["answer_notes"], style, lang, src_block if style in ("long", "structured") else "")
+        answer = format_answer(verified, comp["answer_notes"], style, lang, src_block if style in ("long", "structured") else "",
+                               profile=profile, evidence=ev_by_id, question=q)
         scribed = False
         if scribe and style != "simple" and verified and not comp["requires_human_review"]:
             ts = time.time()
             ctx.emit("compliance", "handoff", "completed", "Verified claims sent to the writer", to="scribe")
             ctx.emit("scribe", "started", "working", "Writing the final answer", parent="compliance",
                      input_summary=f"{len(verified)} verified claim(s), style: {style}")
-            body, why = run_scribe(ctx, q, verified, comp["answer_notes"], style)
+            body, why = run_scribe(ctx, q, verified, comp["answer_notes"], style, profile, ev_by_id)
             if body:
                 answer = body.rstrip() + "\n\n" + important_block(comp["answer_notes"], lang)
                 if src_block and style in ("long", "structured"):
@@ -358,7 +367,7 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
                        answer=PENDING_BANNER + answer, verified_draft=answer, simple_explanation={}, **base)
 
     ctx.emit("compliance", "handoff", "completed", "Approved answer sent to the explainer", to="explainer")
-    explanations = _explain(ctx, answer, langs)
+    explanations = _explain(ctx, answer, langs, style)
     return _result(ctx, t0, status="answered", store=store, used_ids=used_ids, answer=answer,
                    simple_explanation=explanations, **base)
 
@@ -377,7 +386,7 @@ def _drop_echoes(question: str, verified: List[ClaimVerdict]):
     return keep, drop
 
 
-def _explain(ctx: RunContext, answer: str, langs: List[str]) -> Dict[str, str]:
+def _explain(ctx: RunContext, answer: str, langs: List[str], style: Optional[str] = None) -> Dict[str, str]:
     out: Dict[str, str] = {}
     if not langs:
         ctx.emit("explainer", "skipped", "skipped", "No plain-language version was requested")
@@ -386,7 +395,7 @@ def _explain(ctx: RunContext, answer: str, langs: List[str]) -> Dict[str, str]:
         te = time.time()
         ctx.emit("explainer", "started", "working", "Preparing final answer", parent="compliance",
                  input_summary=f"Verified answer, language: {lang}")
-        text = run_explainer(ctx, answer, lang)
+        text = run_explainer(ctx, answer, lang, style)
         if text:
             out[lang] = text
             ctx.emit("explainer", "completed", "completed", "Final answer prepared", parent="compliance",

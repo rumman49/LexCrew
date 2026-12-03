@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 from langchain_core.documents import Document
 
 from app.agents import registry
+from app.agents.answer_plan import profile_question, retrieval_top_k
 from app.agents.evidence import EvidenceStore
 from app.agents.llm import RunContext, call_agent
 from app.agents.schemas import PlanOutput
@@ -57,7 +58,7 @@ def classify_topics(q: str) -> List[str]:
     return [t for t, rx in TOPIC_WORDS.items() if re.search(rx, q, re.I)] or ["other"]
 
 
-def supervisor_plan(question: str, ctx: RunContext, use_llm: bool = True) -> Dict[str, Any]:
+def supervisor_plan(question: str, ctx: RunContext, use_llm: bool = True, style: Optional[str] = None) -> Dict[str, Any]:
     """Deterministic routing; one LLM call (topics + sub-questions) only for multi-part questions."""
     t0 = time.time()
     filters = parse_filters(question)
@@ -85,6 +86,14 @@ def supervisor_plan(question: str, ctx: RunContext, use_llm: bool = True) -> Dic
             subs = [s.strip() for s in out.sub_questions if 8 < len(s.strip()) < 400][:3]
             plan["sub_questions"] = ([question] + [s for s in subs if s != question])[:4] if general_mode() and subs else (subs or [question])
             plan["topics"] = sorted(set(topics) | {t.lower() for t in out.topics if t.lower() in TOPIC_WORDS})
+    # Question intelligence: what kind of question is it and how deep must research and analysis go? (deterministic)
+    prof = profile_question(question, plan=plan, language=plan["language"])
+    plan["profile"] = prof.as_dict()
+    plan["top_k"] = retrieval_top_k(prof, style)
+    if general_mode() and prof.parts:
+        # every comparison side / part of a multi-part question is researched on its own, whatever the planner model returned
+        llm_subs = plan["sub_questions"][1:] if plan["planner"] == "llm" else []
+        plan["sub_questions"] = list(dict.fromkeys([question] + prof.parts + llm_subs))[:4]
     agents = ["legislation_research"]
     if plan["wants_rules"] and not plan["exact_ref"]:
         agents.append("rules_research")
@@ -196,7 +205,7 @@ def run_research(question: str, plan: Dict[str, Any], retriever, ctx: RunContext
                      input_summary=_short(sub))
         t0 = time.time()
         try:
-            docs = research_one(agent, retriever, sub, plan)
+            docs = research_one(agent, retriever, sub, plan, top_k=int(plan.get('top_k') or 4))
             err = None
         except Exception as e:                       # one failing agent must not sink the run
             docs, err = [], f"{type(e).__name__}: {str(e)[:150]}"

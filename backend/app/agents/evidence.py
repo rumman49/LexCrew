@@ -174,12 +174,14 @@ def header(e: EvidenceItem) -> str:
     return " | ".join(b for b in bits if b)
 
 
-def format_for_prompt(items: List[EvidenceItem], chars: Optional[int] = None, query: str = "") -> str:
-    """Evidence block for a model. Delimited so that text inside it is read as data."""
+def format_for_prompt(items: List[EvidenceItem], chars: Optional[int] = None, query: str = "",
+                      total: Optional[int] = None) -> str:
+    """Evidence block for a model. Delimited so that text inside it is read as data. `total` is the character budget the
+    caller worked out for this question and style (it must fit the model context together with the answer budget)."""
     if not items:
         return "(no evidence retrieved)"
     general = general_mode()
-    total = PROMPT_TOTAL_GENERAL if general else PROMPT_TOTAL_CHARS
+    total = total or (PROMPT_TOTAL_GENERAL if general else PROMPT_TOTAL_CHARS)
     chars = chars or max(PROMPT_MIN_CHARS, total // len(items))
     parts = []
     for e in items:

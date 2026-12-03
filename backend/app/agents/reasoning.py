@@ -4,6 +4,8 @@ import re
 from typing import Any, Dict, List, Optional
 
 from app.agents import registry
+from app.agents.answer_plan import (QuestionProfile, analysis_tokens, coverage_instruction, ctx_budget, estimate_tokens,
+                                    prompt_item_count, scribe_tokens)
 from app.agents.evidence import EvidenceStore, format_for_prompt
 from app.agents.llm import RunContext, call_agent, stream_text
 from app.agents.schemas import (AnalysisOutput, Claim, ClaimVerdict, EvidenceItem, ExplainerOutput, Objection,
@@ -19,24 +21,44 @@ def _claims_json(claims: List[Claim]) -> str:
     return json.dumps([c.model_dump() for c in claims], ensure_ascii=False)
 
 
+def evidence_chars_budget(g, want_out: int, system: str, extra_chars: int = 0) -> int:
+    """Characters of evidence that still fit the context after the answer budget, the system prompt and the rest of the
+    prompt. The context may grow to `max_num_ctx`; below the floor the evidence is compressed by relevance, never cut blind."""
+    cap = max(g.num_ctx, g.max_num_ctx)
+    avail = cap - want_out - estimate_tokens(len(system)) - estimate_tokens(extra_chars) - 160
+    return int(max(2400, min(9000, avail * 3.2)))
+
+
 def run_analysis(ctx: RunContext, question: str, store: EvidenceStore, prior: Optional[List[Claim]] = None,
-                 objections: Optional[List[Objection]] = None, wants_judgments: bool = False) -> Optional[AnalysisOutput]:
-    items = store.top(PROMPT_ITEMS, wants_judgments)
-    user = f"Question: {question}\n\nEVIDENCE:\n{format_for_prompt(items, query=question)}\n"
+                 objections: Optional[List[Objection]] = None, wants_judgments: bool = False,
+                 style: Optional[str] = None, profile: Optional[QuestionProfile] = None) -> Optional[AnalysisOutput]:
+    """With a `profile` the analysis adapts to the question and the selected style: how many evidence items it reads, how
+    much of each, how many claims it should extract and how many tokens it may use. Without one (legacy callers) the old
+    fixed budget applies."""
+    g, agent = registry.global_settings(), registry.get_agent("legal_analysis")
+    n_items = prompt_item_count(profile, style, len(store.items)) if profile else PROMPT_ITEMS
+    items = store.top(n_items, wants_judgments)
+    want_out = max(agent.max_tokens, analysis_tokens(profile, style)) if profile else agent.max_tokens
+    tail = ""
     if prior is not None:
-        user += (f"\nDRAFT CLAIMS:\n{_claims_json(prior)}\n\nOBJECTIONS FROM OPPOSING COUNSEL:\n"
-                 f"{json.dumps([o.model_dump() for o in objections or []], ensure_ascii=False)}\n"
-                 "Revise the draft: remove or correct claims the objections show to be wrong, add a caveat for valid "
-                 "gaps, keep every quote verbatim from the evidence. Return the full revised JSON.")
-    out, _ = call_agent(ctx, "legal_analysis", user, AnalysisOutput, essential=prior is None)   # the first analysis is never budget-limited
+        tail = (f"\nDRAFT CLAIMS:\n{_claims_json(prior)}\n\nOBJECTIONS FROM OPPOSING COUNSEL:\n"
+                f"{json.dumps([o.model_dump() for o in objections or []], ensure_ascii=False)}\n"
+                "Revise the draft: remove or correct claims the objections show to be wrong, add a caveat for valid "
+                "gaps, keep every quote verbatim from the evidence. Return the full revised JSON.")
+    depth = ("\n" + coverage_instruction(profile, style) + "\n") if profile else ""
+    total = evidence_chars_budget(g, want_out, agent.system_prompt, len(tail) + len(depth) + len(question)) if profile else None
+    user = f"Question: {question}\n{depth}\nEVIDENCE:\n{format_for_prompt(items, query=question, total=total)}\n{tail}"
+    b = ctx_budget(g.num_ctx, len(user), len(agent.system_prompt), want_out, g.max_num_ctx) if profile else {}
+    out, _ = call_agent(ctx, "legal_analysis", user, AnalysisOutput, essential=prior is None,   # the first analysis is never budget-limited
+                        max_tokens=b.get("max_tokens"), num_ctx=b.get("num_ctx"))
     return out
 
 
 def run_opposing(ctx: RunContext, question: str, store: EvidenceStore, claims: List[Claim],
-                 wants_judgments: bool = False) -> List[Objection]:
+                 wants_judgments: bool = False, n_items: int = PROMPT_ITEMS) -> List[Objection]:
     if not registry.get_agent("opposing_counsel").enabled or not claims:
         return []
-    user = (f"Question: {question}\n\nEVIDENCE:\n{format_for_prompt(store.top(PROMPT_ITEMS, wants_judgments), query=question)}\n\n"
+    user = (f"Question: {question}\n\nEVIDENCE:\n{format_for_prompt(store.top(n_items, wants_judgments), query=question)}\n\n"
             f"DRAFT CLAIMS:\n{_claims_json(claims)}")
     out, _ = call_agent(ctx, "opposing_counsel", user, OpposingOutput)
     if not out:
@@ -68,13 +90,21 @@ def compose_answer(verified: List[ClaimVerdict], notes: List[str]) -> str:
 _TAG = re.compile(r"\[E\d+(?:,\s*E\d+)*\]")
 
 
-def run_explainer(ctx: RunContext, answer: str, language: str) -> Optional[str]:
-    """Simple-language rendering of a VERIFIED answer. Rejected if it adds numbers or drops/invents evidence tags."""
+def run_explainer(ctx: RunContext, answer: str, language: str, style: Optional[str] = None) -> Optional[str]:
+    """Simple-language rendering of a VERIFIED answer. Rejected if it adds numbers or drops/invents evidence tags.
+    The token budget follows the length of the answer being rewritten, so a long answer is not cut off."""
     if not registry.get_agent("explainer").enabled or not answer:
         return None
+    g, agent = registry.global_settings(), registry.get_agent("explainer")
     user = f"Language: {LANG_NAME.get(language, 'simple English')}\n\nVERIFIED ANSWER:\n{answer}"
+    if style == "simple" or language == "english":
+        user += ("\n\nWrite it so a person with no legal training understands it. When a legal term first appears, explain it in a few "
+                 "plain words next to it. Keep every condition, exception and punishment exactly as qualified, and keep the headings.")
+    factor = 2.6 if language in ("hindi",) else 1.5            # Devanagari costs more tokens per word than English
+    want = max(agent.max_tokens, int(estimate_tokens(len(answer)) * factor) + 160)
+    b = ctx_budget(g.num_ctx, len(user), len(agent.system_prompt), want, g.max_num_ctx)
     for _ in range(2):
-        out, _err = call_agent(ctx, "explainer", user, ExplainerOutput)
+        out, _err = call_agent(ctx, "explainer", user, ExplainerOutput, max_tokens=b["max_tokens"], num_ctx=b["num_ctx"])
         if not out:
             return None
         text = out.explanation.strip()
@@ -85,17 +115,27 @@ def run_explainer(ctx: RunContext, answer: str, language: str) -> Optional[str]:
     return None
 
 
-def run_scribe(ctx: RunContext, question: str, verified: List[ClaimVerdict], notes: List[str], style: str):
+def run_scribe(ctx: RunContext, question: str, verified: List[ClaimVerdict], notes: List[str], style: str,
+               profile: Optional[QuestionProfile] = None, evidence=None):
     """Scribe: the model writes the answer body from VERIFIED statements and its tokens are streamed as they are produced.
     Returns (text, reason): text is the accepted draft, or None with the reason it was refused (the caller then uses the
-    deterministic composition and tells the viewers to discard the streamed draft)."""
+    deterministic composition and tells the viewers to discard the streamed draft). The token budget comes from how much
+    verified material the style must express; a draft that still hit its limit is refused, never shown cut off."""
     from app.agents.answer_style import scribe_ok, scribe_user_prompt
-    if not registry.get_agent("scribe").enabled or not verified:
+    agent = registry.get_agent("scribe")
+    if not agent.enabled or not verified:
         return None, "scribe disabled or nothing verified"
-    text = stream_text(ctx, "scribe", registry.get_agent("scribe").system_prompt, scribe_user_prompt(question, verified, style))
+    profile = profile or QuestionProfile()
+    g = registry.global_settings()
+    user = scribe_user_prompt(question, verified, style, profile, evidence)
+    words = sum(len(v.claim.text.split()) for v in verified)
+    qwords = sum(len((v.claim.quote or "").split()) for v in verified)
+    want = max(agent.max_tokens, scribe_tokens(profile, style, words, qwords))
+    b = ctx_budget(g.num_ctx, len(user), len(agent.system_prompt), want, g.max_num_ctx)
+    text = stream_text(ctx, "scribe", agent.system_prompt, user, max_tokens=b["max_tokens"], num_ctx=b["num_ctx"])
     if text is None:
         return None, "the writing model produced no usable output"
-    ok, why = scribe_ok(text, verified, notes, style)
+    ok, why = scribe_ok(text, verified, notes, style, profile, truncated=bool(ctx.truncated.get("scribe")))
     return (text, "") if ok else (None, why)
 
 

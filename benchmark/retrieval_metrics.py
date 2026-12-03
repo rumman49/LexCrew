@@ -34,31 +34,46 @@ def first_hit(kind, it, docs):
 
 
 out, fails = {}, []
+CK = ROOT / "benchmark/results" / f"retrieval_metrics_{a.tag}.partial.json"
+saved = json.loads(CK.read_text(encoding="utf-8")) if CK.exists() else {}      # resume: {kind: [[rank, lat, ndcg, err], ...]}
 for kind, items in Q.items():
     if a.types and kind not in a.types.split(","):
         continue
     items = items[:a.n] if a.n else items
-    rk, lat, ndcg = [], [], []
-    for it in items:
-        q = it if kind == "none" else it["q"]
-        t = time.time(); docs = r.retrieve(q, top_k=20)[:20]; lat.append(time.time() - t)
-        if kind == "none":
-            rk.append(0 if docs else -1)           # -1 marks a correct abstention
-            (docs) and fails.append((kind, q[:100], [(d.metadata.get("act_name") or "")[:30] for d in docs[:3]]))
+    rows = saved.setdefault(kind, [])
+    for j, it in enumerate(items):
+        if j < len(rows):
             continue
-        i = first_hit(kind, it, docs)
-        rk.append(i if i is not None else 99)
-        ndcg.append(1 / math.log2(i + 2) if i is not None and i < 10 else 0.0)   # one relevant item -> ideal DCG = 1
-        i is None or i >= 5 and fails.append((kind, q[:100], f"rank {i}"))
-        i is None and fails.append((kind, q[:100], [(d.metadata.get("act_name") or "")[:30] + "|" + str(d.metadata.get("section_no") or "") for d in docs[:3]]))
+        q = it if kind == "none" else it["q"]
+        err, docs = None, []
+        t = time.time()
+        try:
+            docs = r.retrieve(q, top_k=20)[:20]
+        except Exception as e:                       # an exception is a retrieval failure, recorded, not fatal
+            err = f"{type(e).__name__}: {e}"[:120]
+        dt = time.time() - t
+        if kind == "none":
+            rows.append([0 if docs else -1, dt, 0.0, err])
+            docs and fails.append((kind, q[:100], [(d.metadata.get("act_name") or "")[:30] for d in docs[:3]]))
+        else:
+            i = first_hit(kind, it, docs)
+            rows.append([i if i is not None else 99, dt, 1 / math.log2(i + 2) if i is not None and i < 10 else 0.0, err])
+            if i is None or i >= 5:
+                fails.append((kind, q[:100], err or (f"rank {i}" if i is not None else [(d.metadata.get("act_name") or "")[:30] + "|" + str(d.metadata.get("section_no") or "") for d in docs[:3]])))
+        CK.write_text(json.dumps(saved), encoding="utf-8")
+        if (j + 1) % 20 == 0:
+            print(kind, j + 1, "/", len(items), flush=True)
+    rk, lat, ndcg = [x[0] for x in rows], [x[1] for x in rows], [x[2] for x in rows]
     n = len(rk)
+    errs = sum(bool(x[3]) for x in rows)
     if kind == "none":
-        out[kind] = {"n": n, "abstain_pct": round(100 * sum(x == -1 for x in rk) / n, 1), "lat_s": round(statistics.mean(lat), 2)}
+        out[kind] = {"n": n, "abstain_pct": round(100 * sum(x == -1 for x in rk) / n, 1), "lat_s": round(statistics.mean(lat), 2), "errors": errs}
     else:
         rec = lambda k: round(100 * sum(x < k for x in rk) / n, 1)
         out[kind] = {"n": n, "R@5": rec(5), "R@10": rec(10), "R@20": rec(20),
-                     "MRR": round(sum(1 / (x + 1) for x in rk if x < 20) / n, 3), "NDCG@10": round(sum(ndcg) / n, 3), "lat_s": round(statistics.mean(lat), 2)}
+                     "MRR": round(sum(1 / (x + 1) for x in rk if x < 20) / n, 3), "NDCG@10": round(sum(ndcg) / n, 3),
+                     "lat_s": round(statistics.mean(lat), 2), "errors": errs}
     print(kind, out[kind], flush=True)
-for f in fails[:60]:
+for f in fails[:80]:
     print("MISS", f)
 (ROOT / "benchmark/results" / f"retrieval_metrics_{a.tag}.json").write_text(json.dumps({"metrics": out, "misses": fails}, indent=1, ensure_ascii=False), encoding="utf-8")

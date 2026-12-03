@@ -24,3 +24,11 @@
 [full 24/40] judgment   full       89.2s calls=4
 [full 25/40] judgment   full       81.2s calls=3
 [full 26/40] judgment   full      187.8s calls=3
+[full 27/40] judgment   full      158.2s calls=4
+[full 28/40] judgment   full      222.5s calls=2
+[full 29/40] judgment   full      154.4s calls=2
+[full 30/40] judgment   full       82.7s calls=3
+[full 31/40] lay        incorrect  86.0s calls=5
+[full 32/40] lay        incorrect  69.7s calls=3
+[full 33/40] lay        full       61.0s calls=5
+[full 34/40] lay        full       50.9s calls=3

@@ -128,7 +128,7 @@ class ScribeFlowTests(unittest.TestCase):
         _, struct, _ = run("What is the punishment for murder under section 103 BNS?", style="structured")
         _, legacy, evs = run("What is the punishment for murder under section 103 BNS?")
         self.assertNotIn("## Details", short["answer"])
-        self.assertIn("## Conclusion", struct["answer"])
+        self.assertIn("## Provision", struct["answer"])          # a punishment question gets a provision-shaped structure, not Issue/Rule/Conclusion
         self.assertTrue(legacy["answer"].lstrip().startswith("- "))
         self.assertEqual([e["status"] for e in evs if e["agent_id"] == "scribe"][-1], "skipped")
 

@@ -72,16 +72,9 @@ _THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
 
 
 def extract_json(text: str) -> Any:
-    text = _THINK.sub("", text or "").strip()
-    text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
-    try:
-        return json.loads(text)
-    except ValueError:
-        pass
-    start, end = text.find("{"), text.rfind("}")
-    if start >= 0 < end:
-        return json.loads(text[start:end + 1])
-    raise ValueError("no JSON object in model output")
+    """Lenient parse: repairs trailing commas, surrounding prose and output cut off at the token limit."""
+    from app.agents.jsonfix import parse_lenient
+    return parse_lenient(_THINK.sub("", text or ""))
 
 
 THINKING_FAMILY = re.compile(r"qwen3|deepseek-r1|gpt-oss|magistral", re.I)
@@ -230,7 +223,8 @@ def call_agent(ctx: RunContext, agent_id: str, user: str, schema: Type[BaseModel
             ctx.llm_calls += 1
             raw = (ctx.llm_fn(agent_id, system, prompt) if ctx.llm_fn else
                    _ollama_chat(agent_id, system, prompt, ctx, max_tokens, num_ctx))
-            parsed = schema.model_validate(extract_json(raw))
+            from app.agents.jsonfix import coerce
+            parsed = schema.model_validate(coerce(extract_json(raw)))
             ctx.llm_ms += (time.time() - t0) * 1000
             ctx.step(agent_id, "ok", (time.time() - t0) * 1000, attempt=attempt,
                      model=ctx.models_used.get(agent_id, "injected"))

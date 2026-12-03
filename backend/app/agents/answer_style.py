@@ -169,10 +169,11 @@ def format_answer(verified: List[ClaimVerdict], notes: List[str], style: Optiona
                 else:
                     many = len(groups) > 1
                     for label, group in groups:
-                        for v in group:
-                            out.append(f"- **{label}**: {_line(v)}" if many and label else f"- {_line(v)}")
-                    out.append("")
-    if sources and style in ("long", "structured", "detailed") and (style != "detailed" or len(sources.splitlines()) > 2):
+                        if many and label and not label.startswith("E"):
+                            out.append(f"**{label}**")
+                        out += [f"- {_line(v)}" for v in group]
+                        out.append("")
+    if sources and style in ("long", "structured"):
         out += [sources.strip(), ""]
     out.append(important_block(notes, lang))
     return "\n".join(out)

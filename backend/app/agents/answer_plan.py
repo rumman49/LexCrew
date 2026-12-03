@@ -73,6 +73,12 @@ class QuestionProfile:
     language: str = "english"
     structure: List[str] = field(default_factory=lambda: list(STRUCTURES["general"]))
 
+    @classmethod
+    def from_dict(cls, d: Optional[dict]) -> "QuestionProfile":
+        d = d or {}
+        known = {k: d[k] for k in ("intent", "parts", "n_refs", "wants_all", "complexity", "language", "structure") if k in d}
+        return cls(**known)
+
     def as_dict(self) -> dict:
         return {"intent": self.intent, "parts": self.parts, "n_refs": self.n_refs, "wants_all": self.wants_all,
                 "complexity": self.complexity, "structure": self.structure, "language": self.language}
