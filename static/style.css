@@ -201,6 +201,8 @@ button.ticket:hover { box-shadow: var(--shadow); }
 @media (max-width: 860px) {
   .top-bar { grid-template-columns: auto 1fr; padding: 8px 14px; }
   .top-bar > .links.left { display: none; }
+  /* pages without the chat's drawer keep their page links: a second row that scrolls sideways */
+  .top-bar > .links.left.keep { display: flex; grid-column: 1 / -1; grid-row: 2; gap: 18px; overflow-x: auto; scrollbar-width: none; }
   .mark { align-items: flex-start; }
   .mark svg { display: none; }
   .mark span { font-size: 16px; }

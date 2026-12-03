@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="/static/lexcrew/theme.css">
 <style>
   .stage { display: grid; grid-template-columns: minmax(0, 1fr) 360px; height: 100vh; height: 100dvh; }
-  .view { position: relative; overflow: hidden; min-width: 0; min-height: 0; }
+  .view { position: relative; overflow: hidden; min-width: 0; min-height: 0; container-type: inline-size; }   /* the toolbar adapts to the view's own width */
   .view::before { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 1;      /* vignette */
                   background: radial-gradient(ellipse 85% 75% at 50% 42%, transparent 60%, rgba(10, 10, 12, .16)); }
   .view canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
@@ -26,47 +26,94 @@
             letter-spacing: .14em; text-transform: uppercase; padding: 6px 16px; border-radius: 99px;
             background: rgba(247, 246, 243, .9); box-shadow: 0 4px 14px rgba(20, 20, 22, .18); }
   .top .ghost { font-size: 12.5px; padding: 5px 13px; }
+  .tools { display: contents; }                    /* the ten controls; a row of their own only when the view is narrow (below) */
   #state { position: absolute; left: 16px; bottom: 12px; max-width: calc(100% - 32px); z-index: 3;
            font-size: 12.5px; color: var(--soft); background: rgba(247, 246, 243, .86); border-radius: 99px; padding: 5px 13px;
            box-shadow: 0 4px 14px rgba(20, 20, 22, .18); }
   .panel { border-left: 1px solid #111214; background: linear-gradient(180deg, #26292d, var(--night) 40%);
-           color: var(--night-ink); display: flex; flex-direction: column; min-height: 0; box-shadow: -8px 0 30px rgba(10, 10, 12, .3); }
-  .panel h2 { font-family: var(--display); font-size: 16px; font-weight: 700; color: #f6f4ef; padding: 18px 16px 12px;
+           color: var(--night-ink); display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;
+           box-shadow: -8px 0 30px rgba(10, 10, 12, .3); }
+  .panel h2 { font-family: var(--display); font-size: 16px; font-weight: 700; color: #f6f4ef; padding: 18px 16px 12px; flex: none;
               letter-spacing: .12em; text-transform: uppercase; border-bottom: 1px solid var(--night-line); margin-bottom: 12px; }
-  #log { flex: 1; overflow-y: auto; padding: 0 16px 12px; display: flex; flex-direction: column; gap: 9px; min-height: 0;
-         scrollbar-color: #4a4e54 transparent; }
+  /* the log takes what the roster leaves and never drops below its minimum; the roster scrolls when both cannot fit */
+  #log { flex: 1 1 0; overflow-y: auto; padding: 0 16px 12px; display: flex; flex-direction: column; gap: 9px; min-height: 180px;
+         overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-color: #9a9ea4 var(--night-card); }
   .line { font-size: 14px; line-height: 1.5; color: var(--night-ink); overflow-wrap: anywhere; background: var(--night-card);
           border: 1px solid var(--night-line); border-radius: 10px; padding: 9px 13px; flex: none; }
   .line .who { font-size: 12.5px; font-weight: 700; font-family: var(--display); letter-spacing: .06em; margin-bottom: 3px; }
   .line .to { color: var(--night-soft); font-weight: 600; }
-  .ask { border-top: 1px solid var(--night-line); padding: 11px; display: flex; gap: 8px; }
+  .ask { border-top: 1px solid var(--night-line); padding: 11px; display: flex; gap: 8px; flex: none; }
   .ask input { flex: 1; min-width: 0; background: var(--night-card); border: 1px solid #4a4e54; border-radius: 99px;
                padding: 8px 15px; color: var(--night-ink); font: 14px var(--sans); }
   .ask input::placeholder { color: #9a9ea4; }
   .ask input:focus-visible { outline-color: #e5e7eb; }
   .ask .pill-btn { color: #1d1f22; border-color: #c9ccd0; background: linear-gradient(180deg, #ffffff, #d9dbde 50%, #c4c7cb 52%, #e3e5e8); }
   .panel h2.sub { margin-top: 0; font-size: 13px; padding: 10px 16px 8px; }
-  #roster { padding: 0 16px 8px; display: grid; gap: 4px; max-height: 34%; overflow-y: auto; flex: none; scrollbar-color: #4a4e54 transparent; }
-  .agent { display: grid; grid-template-columns: 10px auto 1fr; gap: 1px 8px; align-items: center; font-size: 12.5px; padding: 4px 8px; border-radius: 8px;
-           background: var(--night-card); border: 1px solid var(--night-line); }
-  .agent i { width: 9px; height: 9px; border-radius: 50%; grid-row: 1 / 3; }
+  /* all twelve agents in view: two columns in the 360px panel, more when the panel is wide; a visible scrollbar if they still do not fit */
+  #roster { padding: 0 16px 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); align-content: start; gap: 4px;
+            flex: 0 1 auto; min-height: 90px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+            scrollbar-color: #9a9ea4 var(--night-card); }
+  .agent { display: flex; flex-wrap: wrap; align-items: baseline; align-content: start; gap: 1px 7px; min-width: 0; font-size: 12.5px; padding: 4px 8px;
+           border-radius: 8px; background: var(--night-card); border: 1px solid var(--night-line); }
+  .agent i { width: 9px; height: 9px; border-radius: 50%; flex: none; align-self: center; }
   .agent b { font-family: var(--display); letter-spacing: .05em; font-size: 12px; }
-  .agent .status { justify-self: end; font-size: 11px; color: var(--night-soft); }
-  .agent small { grid-column: 2 / 4; color: var(--night-soft); font-size: 11px; overflow-wrap: anywhere; }
+  .agent .status { margin-left: auto; text-align: right; font-size: 11px; color: var(--night-soft); }   /* drops under the name when both do not fit */
+  .agent small { flex-basis: 100%; color: var(--night-soft); font-size: 11px; overflow-wrap: anywhere; }
   .agent[data-status="working"] { border-color: #e5e7eb; } .agent[data-status="working"] .status { color: #fff; font-weight: 700; }
   .agent[data-status="failed"] { border-color: #ff5a4d; } .agent[data-status="failed"] .status { color: #ff8a80; }
   .agent[data-status="awaiting_review"] { border-color: #ffb020; } .agent[data-status="awaiting_review"] .status { color: #ffc95c; font-weight: 700; }
   .agent[data-status="skipped"] { opacity: .55; }
   .line .meta { font-size: 11.5px; color: var(--night-soft); margin-top: 3px; }
-  .line.failed { background: #3a2323; } .line.answer { background: #25303a; max-height: 260px; overflow-y: auto; white-space: pre-wrap; }
+  .line.failed { background: #3a2323; } .line.answer { background: #25303a; white-space: pre-wrap; }   /* no scroll of its own: the log scrolls */
   #mode { font-weight: 700; letter-spacing: .08em; text-transform: uppercase; font-size: 11.5px; cursor: default; }
   #mode[data-mode="live"] { background: #1f7a3d; color: #fff; border-color: #1f7a3d; }
   #mode[data-mode="replay"] { background: #b26a00; color: #fff; border-color: #b26a00; }
   #mode[data-mode="paused"] { background: #555; color: #fff; }
-  select.ghost { appearance: none; max-width: 230px; }
-  .nogl .view { overflow-y: auto; } .nogl canvas, .nogl #bubbles { display: none; }
-  .nogl #roster { position: relative; z-index: 3; max-height: none; margin: 70px 16px 50px; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); padding: 0; }
-  @media (max-width: 860px) { .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: 62% 38%; } .panel { border-left: 0; border-top: 1px solid #111214; } }
+  select.ghost { appearance: none; max-width: 230px; text-overflow: ellipsis; }
+
+  /* toolbar, by the width of the view it lies on (not of the window: the panel takes 360px of it) */
+  @container (min-width: 1000px) { select.ghost { max-width: 420px; } }          /* room for the whole run label */
+  @container (max-width: 900px) {
+    .top { gap: 6px; }
+    .top h1 { font-size: 14px; letter-spacing: .1em; padding: 5px 13px; margin-right: 2px; }
+    .top .ghost { font-size: 12px; padding: 4px 10px; }
+    select.ghost { max-width: 170px; }
+  }
+  @container (max-width: 760px) {                  /* the title, then every control in one row that scrolls sideways */
+    .top { flex-direction: column; flex-wrap: nowrap; align-items: flex-start; }
+    .top h1 { margin: 0; max-width: 100%; }
+    .tools { display: flex; align-items: center; align-self: stretch; gap: 6px; overflow-x: auto; overscroll-behavior-x: contain;
+             padding: 3px 3px 14px; margin: -3px -3px -14px; scrollbar-width: thin; scrollbar-color: var(--steel-dark) transparent; }
+    .tools > * { flex: none; }
+  }
+
+  /* no WebGL: toolbar, status cards and status line follow each other instead of lying on top of each other */
+  .nogl .view { display: flex; flex-direction: column; } .nogl canvas, .nogl #bubbles { display: none; }
+  .nogl .top { position: relative; left: auto; top: auto; right: auto; margin: 14px 16px 0; flex: none; }
+  .nogl #roster { position: relative; z-index: 3; order: 1; flex: 1 1 0; min-height: 0; max-height: none; margin-top: 12px;
+                  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); scrollbar-color: var(--steel-dark) transparent; }
+  .nogl #state { position: relative; left: auto; bottom: auto; order: 2; flex: none; align-self: flex-start; margin: 8px 16px 12px; }
+  .nogl .panel h2:not(.sub) { display: none; }     /* its list moved into the view */
+
+  @media (max-height: 820px) { .panel h2 { margin-top: 0; } }
+  /* a short or narrow window: smaller headings and minimums, so the question box always stays on screen */
+  @media (max-width: 860px), (max-height: 620px) {
+    .stage { min-height: 330px; }
+    .panel h2 { margin-top: 0; font-size: 14px; padding: 10px 16px 8px; margin-bottom: 8px; }
+    .panel h2.sub { font-size: 12.5px; padding: 8px 16px 6px; }
+    #roster { min-height: 84px; max-height: 42%; }
+    #log { min-height: 110px; }
+    .ask { padding: 8px 11px; }
+  }
+  /* narrow and upright (a phone): the scene above, the panel below */
+  @media (max-width: 860px) and (orientation: portrait) {
+    .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 42fr) minmax(0, 58fr); min-height: 580px; }
+    .panel { border-left: 0; border-top: 1px solid #111214; }
+  }
+  /* narrow and on its side (a phone turned over, a laptop zoomed to 150%): the panel stays beside the scene */
+  @media (max-width: 860px) and (orientation: landscape) {
+    .stage { grid-template-columns: minmax(0, 1fr) clamp(250px, 44%, 360px); }
+  }
 </style>
 </head>
 <body>
@@ -76,6 +123,7 @@
     <div id="bubbles" aria-hidden="true"></div>
     <div class="top">
       <h1>LexCrew · agents at work</h1>
+      <div class="tools">
       <span class="ghost" id="mode" role="status" aria-live="polite">No run</span>
       <button class="ghost" id="newrun">New run</button>
       <button class="ghost" id="pause" disabled title="Holds the display only; the backend keeps running">Pause display</button>
@@ -86,6 +134,7 @@
       <a class="ghost" href="/">Open chat</a>
       <a class="ghost" href="/lawyer">Lawyer desk</a>
       <a class="ghost" href="/static/agents.html">Agent Control Center</a>
+      </div>
     </div>
     <div id="state">Loading…</div>
   </div>

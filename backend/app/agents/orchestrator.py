@@ -7,6 +7,7 @@ Every step also emits a structured event (app.agents.events) for the live Agents
 code that does the work, at the moment it starts and ends, so the view mirrors real execution and dependencies.
 """
 import logging
+import re
 import time
 from typing import Any, Callable, Dict, List, Optional
 
@@ -14,7 +15,7 @@ from app.agents import connectors, events, registry, review
 from app.agents.evidence import EvidenceStore, ablated, general_mode, sources_block
 from app.agents.llm import RunCancelled, RunContext
 from app.agents.answer_plan import QuestionProfile, prompt_item_count
-from app.agents.answer_style import format_answer, important_block, normalize_style
+from app.agents.answer_style import format_answer, important_block, normalize_style, short_claims
 from app.agents.reasoning import compose_answer, run_analysis, run_compliance, run_explainer, run_opposing, run_scribe
 from app.agents.extractive import extractive_claims, metadata_claims, scope_gate
 from app.agents.final_validation import check_answer_text, validate_final_claims
@@ -153,6 +154,8 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
              output_summary=f"Agents: {', '.join(plan['agents']) or 'none'}; topics: {', '.join(plan['topics'])}; "
                             f"planner: {plan['planner']}", plan=plan["agents"], sub_questions=len(plan["sub_questions"]),
              model=ctx.models_used.get("supervisor") or ("injected" if plan["planner"] == "llm" and ctx.llm_fn else None))
+    if not _explain_langs(languages, explain, plan, style):      # known from the plan: say so now, not at the end of the run
+        ctx.emit("explainer", "skipped", "skipped", "No plain-language version was requested")
     ctx.max_calls = ctx.llm_calls + plan["budget"]["max_llm_calls"]           # Nexus budget for the stages after planning
     ctx.deadline = t0 + plan["budget"]["deadline_s"]
     retriever = retriever or _retriever()
@@ -252,7 +255,16 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
     for i, c in enumerate(claims, 1):                      # stable claim ids from here to the final audit
         c.claim_id = c.claim_id or f"C{i}"
     verified, rejected = verify_claims(claims, store.items, q)
+    if verified and not ablated("semantic_check"):
+        # does each cited provision really say what the claim says? (agents/semantic.py: can only hold claims back)
+        from app.agents.semantic import semantic_check
+        verified, sem_held, sem_info = semantic_check(ctx, q, verified, store.by_id())
+        rejected = rejected + sem_held
+        base["semantic_check"] = sem_info
+        ctx.step("citation_checker", "semantic_check", 0, **sem_info)
     verified, echoes = _drop_echoes(q, verified)
+    from app.agents.answer_style import dedupe_claims
+    verified = dedupe_claims(verified)                      # the same sentence twice is one statement
     rejected = rejected + echoes
     mclaims = metadata_claims(q, store.top(8))
     for i, c in enumerate(mclaims, 1):
@@ -320,6 +332,7 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
     ctx.step("compliance", "ok", 0, risk=comp["risk"], human_review=comp["requires_human_review"])
     ctx.emit("compliance", "completed", "completed", "Risk assessment complete", parent="citation_checker",
              duration_ms=(time.time() - t3) * 1000, risk=comp["risk"], flags=len(comp.get("flags", [])),
+             requires_human_review=bool(comp["requires_human_review"]),
              output_summary=f"{comp['risk']} risk; human review "
                             f"{'required' if comp['requires_human_review'] else 'not required'}"
                             f"{'; answer declined' if comp['decline'] else ''}")
@@ -350,8 +363,10 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
             ctx.emit("compliance", "handoff", "completed", "Verified claims sent to the writer", to="scribe")
             ctx.emit("scribe", "started", "working", "Writing the final answer", parent="compliance",
                      input_summary=f"{len(verified)} verified claim(s), style: {style}")
-            ctx.max_calls = max(ctx.max_calls, ctx.llm_calls + 1)      # the writer is its own stage: the analysis budget never starves it
-            body, why = run_scribe(ctx, q, verified, comp["answer_notes"], style, profile, ev_by_id)
+            ctx.max_calls = max(ctx.max_calls, ctx.llm_calls + 2)      # the writer (and its one rewrite) is its own stage
+            # Short is written from the statements a Short answer carries, not from everything that was verified
+            for_writer = short_claims(verified, q, ev_by_id, profile) if style == "short" else verified
+            body, why = run_scribe(ctx, q, for_writer, comp["answer_notes"], style, profile, ev_by_id)
             if body:
                 answer = body.rstrip() + "\n\n" + important_block(comp["answer_notes"], lang)
                 if src_block and style in ("long", "structured"):
@@ -367,18 +382,19 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
         else:
             ctx.emit("scribe", "skipped", "skipped", "Answer laid out directly from the verified claims"
                      if not scribe or style == "simple" else "Held for human review: the verified layout is used")
-        base["scribe"] = {"used_model_text": scribed, "style": style}
+        base["scribe"] = {"used_model_text": scribed, "style": style, "refusals": list(getattr(ctx, "scribe_tries", []) or [])}
     answer, tag_violations = check_answer_text(answer, verified)
+    if style is not None:
+        # a question that turns on territorial reach is answered jurisdiction first (rag/jurisdiction.py); others unchanged
+        from app.rag.jurisdiction import jurisdiction_first
+        answer = jurisdiction_first(answer, q, lang, style)
     base["final_validation"]["violations"] += tag_violations
     base["final_validation"]["ok"] = not base["final_validation"]["violations"]
     if base["final_validation"]["violations"]:
-        ctx.emit("citation_checker", "verification_completed", "working", "Final validation removed unverifiable content",
+        # status completed: this comes after the checker's own `completed`, and nothing closes it afterwards
+        ctx.emit("citation_checker", "verification_completed", "completed", "Final validation removed unverifiable content",
                  stage="final", output_summary="; ".join(base["final_validation"]["violations"])[:300])
-    langs = [l for l in (languages or []) if l in LANGS]
-    if not langs and (explain or (explain is None and plan["language"] != "english")):
-        langs = [plan["language"]]
-    if style == "simple" and not langs:
-        langs = ["english"]                      # simple English = the Outline (explainer) agent on the verified answer
+    langs = _explain_langs(languages, explain, plan, style)
 
     # Human review: the answer is held as a draft; the explainer runs after a human approves it.
     if comp["requires_human_review"]:
@@ -388,38 +404,130 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
         ctx.emit("compliance", "human_review_required", "awaiting_review", "Awaiting a human lawyer's decision",
                  parent="citation_checker", review_id=task.id,
                  output_summary="; ".join(comp["review_reasons"])[:300])
-        ctx.emit("explainer", "waiting", "waiting", "Waiting for human approval before explaining", parent="compliance")
+        if langs:                                # with no plain-language version asked for, the explainer stays skipped
+            ctx.emit("explainer", "waiting", "waiting", "Waiting for human approval before explaining", parent="compliance")
         return _result(ctx, t0, status="pending_human_review", review_id=task.id, store=store, used_ids=used_ids,
                        answer=PENDING_BANNER + answer, verified_draft=answer, simple_explanation={}, **base)
 
-    ctx.emit("compliance", "handoff", "completed", "Approved answer sent to the explainer", to="explainer")
-    explanations = _explain(ctx, answer, langs, style)
+    explanations: Dict[str, str] = {}
+    if langs:                                    # no handoff to an explainer that will not run (it was reported skipped after planning)
+        ctx.emit("compliance", "handoff", "completed", "Verified answer sent to the explainer", to="explainer")
+        explanations = _explain(ctx, answer, langs, style)
     return _result(ctx, t0, status="answered", store=store, used_ids=used_ids, answer=answer,
                    simple_explanation=explanations, **base)
 
 
-STATUTE_TEXT_ITEMS, STATUTE_TEXT_PER_ITEM, STATUTE_TEXT_MAX = 3, 2, 4
+STATUTE_TEXT_ITEMS, STATUTE_TEXT_MAX, STATUTE_UNIT_CHARS = 3, 4, 900
+_SUBSECTION = re.compile(r"\n(?=\(\d+[A-Z]?\)\s)")
+_PENAL_UNIT = re.compile(r"\b(shall be punished|punishable|liable to (?:be punished|fine|imprisonment)|imprisonment)\b", re.I)
+_EXEMPT_UNIT = re.compile(r"\b(shall not apply|nothing (?:contained )?in this (?:section|sub-section)|no punishment shall)\b", re.I)
+_LIABILITY_Q = re.compile(r"\b(punish\w*|penalt\w*|sentence\w*|imprison\w*|jail|fine[ds]?|liab\w+|consequence\w*|"
+                          r"what happens|responsib\w+|prosecut\w*)\b", re.I)
+
+
+_UNIT_HEAD = re.compile(r"^\s*\d+[A-Z]{0,2}\.\s[^.\n]{0,140}\.\s?[-–—]+\s*")      # "21. Punishment for failure to report.—"
+_UNIT_MARK = re.compile(r"^\s*\(\d+[A-Z]?\)\s*")
+_PENAL_WORDS = {"death", "life", "fine", "both", "rigorous", "simple"}
+
+
+def statute_units(text: str) -> List[str]:
+    """A provision split into its numbered sub-sections; clauses, provisos and explanations stay with their sub-section, so a
+    rule is never separated from its own proviso. A provision without numbered sub-sections is one unit. The section heading
+    and the sub-section marker are left off (the source label already names the provision), the words are unchanged."""
+    return [" ".join(_UNIT_MARK.sub("", _UNIT_HEAD.sub("", u)).split()) for u in _SUBSECTION.split(text or "") if u.strip()]
+
+
+_REF_NUM = re.compile(r"\b(?:sub-?\s*)?(?:sections?|clauses?|articles?|rules?|chapters?)\s*\(?\d+[A-Z]{0,2}\)?(?:\(\w+\))*"
+                      r"(?:\s*(?:,|or|and|of|to)\s*(?:(?:sub-?\s*)?(?:sections?|clauses?)\s*)?\(?\d+[A-Z]{0,2}\)?(?:\(\w+\))*)*"
+                      r"|\(\d+ of \d{4}\)|\b(?:1[89]|20)\d{2}\b", re.I)
+
+
+def _penalty_signature(text: str) -> set:
+    """What a penal sentence fixes: its terms and amounts (as digits) and the words death/life/fine/both. Section and
+    sub-section numbers and Act years are not part of it."""
+    from app.agents.verify import norm
+    from app.agents.reasoning import _ONE
+    return {t for t in norm(_ONE.sub(r"1 \1", _REF_NUM.sub(" ", text or ""))) if t.isdigit() or t in _PENAL_WORDS}
+
+
+COMPANION_MARGIN = 0.03      # legal_score distance from the best cited provision within which an uncited one is "as relevant"
+
+
+def _companion_provision(question: str, verified: List[ClaimVerdict], store: EvidenceStore) -> List[Claim]:
+    """Retrieval sometimes returns two provisions of the same Act that both answer the question (a general duty and a
+    special one for named persons) and the analyst writes about only one, so the answer reads as if that one were the whole
+    law. When an uncited provision of the lead's own Act scored within COMPANION_MARGIN of the best cited one and its heading
+    shares the question's words, its opening sub-section is added verbatim, under its own source label. At most one."""
+    from app.agents.verify import _content_words
+    by = store.by_id()
+    cited = [by[i] for v in verified for i in (v.evidence_ids or v.claim.evidence_ids) if i in by and by[i].kind == "legislation"]
+    if not cited or any(e.score is None for e in cited):
+        return []
+    lead, best = cited[0], max(e.score for e in cited)
+    qw = _content_words(question)
+    for e in store.items:
+        if e in cited or e.kind != "legislation" or e.title != lead.title or e.score is None or e.score < best - COMPANION_MARGIN:
+            continue
+        if e.meta.get("retrieval_via") == "cross_reference" or not (qw & _content_words(str(e.meta.get("section_title") or ""))):
+            continue
+        units = [u for u in statute_units(e.text) if len(u.split()) >= 6 and len(u) <= STATUTE_UNIT_CHARS]
+        if units:
+            return [Claim(text=units[0], evidence_ids=[e.id], quote=units[0], role="law")]
+    return []
 
 
 def _statute_text(question: str, verified: List[ClaimVerdict], store: EvidenceStore, profile) -> List[ClaimVerdict]:
     """The model's claims often name a provision and leave out what it actually says (the term of imprisonment, 'or with fine',
-    the sub-section for a person in charge). For each statutory provision the verified claims already rely on, the sentences of
-    that provision that best match the question are added verbatim as "law" claims, unless the verified claims already cover
-    them. Nothing is generated and no new source is introduced: the text is quoted from evidence the answer already cites, and
-    it goes through the same verifier."""
-    from app.agents.verify import _content_words
+    the sub-section for a person in charge), keeping those words only in the claim's `quote`. For each statutory provision the
+    verified claims rely on, the sub-sections that matter are added verbatim as "law" claims:
+      - a sub-section a verified claim quotes from (the claim's own basis), unless a claim's text already states it;
+      - a sub-section that states a punishment, when the question is about punishment, liability or consequences;
+      - a short exemption of the same provision ("shall not apply to ...") beside a selected sub-section.
+    Sub-sections that are merely in the same provision (how a report is recorded, what the police do next) are NOT added.
+    Nothing is generated and no new source is introduced; the text goes through the same verifier."""
+    from app.agents.verify import _content_words, match_quote
     by = store.by_id()
     used = list(dict.fromkeys(i for v in verified for i in (v.evidence_ids or v.claim.evidence_ids) if i in by and by[i].kind != "judgment"))
-    have = _content_words(" ".join(v.claim.text + " " + v.claim.quote for v in verified))
+    stated = [_content_words(v.claim.text) for v in verified]
+    said = [(_penalty_signature(v.claim.text), set(v.evidence_ids or v.claim.evidence_ids)) for v in verified]
+    asks_liability = bool(_LIABILITY_Q.search(question))
+    from app.agents.answer_style import _lead_first
+    lead = (_lead_first(list(verified), question) or [None])[0]
     out: List[Claim] = []
-    for c in extractive_claims(question + " punishment shall", [by[i] for i in used[:STATUTE_TEXT_ITEMS]], max_items=STATUTE_TEXT_ITEMS,
-                               per_item=STATUTE_TEXT_PER_ITEM + (2 if profile.wants_all else 0)):
-        cw = _content_words(c.text)
-        if cw and len(cw & have) / len(cw) < 0.75:
-            c.role, c.claim_id = "law", f"S{len(out) + 1}"
-            out.append(c)
-            have |= cw
-    ok, _ = verify_claims(out[:STATUTE_TEXT_MAX], store.items, question)
+    for eid in used[:STATUTE_TEXT_ITEMS]:
+        units = [u for u in statute_units(by[eid].text) if len(u.split()) >= 6]
+        quotes = [v.claim.quote for v in verified if eid in (v.evidence_ids or v.claim.evidence_ids) and len(v.claim.quote.split()) >= 5]
+        lead_q = lead.claim.quote if lead is not None and eid in (lead.evidence_ids or lead.claim.evidence_ids) else ""
+        # the lead's own basis; a quoted sub-section that fixes a term or amount; a penal one when liability is asked
+        pick = [k for k, u in enumerate(units) if len(u) <= STATUTE_UNIT_CHARS and (
+            (len(lead_q.split()) >= 5 and match_quote(lead_q, u)[0])
+            or (_penalty_signature(u) and _PENAL_UNIT.search(u) and any(match_quote(q, u)[0] for q in quotes))
+            or (asks_liability and _PENAL_UNIT.search(u)))]
+        if pick or profile.wants_all:
+            pick += [k for k, u in enumerate(units) if k not in pick and len(u) <= (STATUTE_UNIT_CHARS if profile.wants_all else 300)
+                     and (profile.wants_all or _EXEMPT_UNIT.search(u))]
+        for k in sorted(set(pick)):
+            cw = _content_words(units[k])
+            sig = _penalty_signature(units[k]) if _PENAL_UNIT.search(units[k]) else set()
+            if sig and any(eid in ids and sig <= s for s, ids in said):                # a claim already states this penalty in full
+                continue
+            same = [v for v in verified if eid in (v.evidence_ids or v.claim.evidence_ids)]
+            pooled = set().union(*[_content_words(v.claim.text) for v in same]) if same else set()
+            pooled_sig = set().union(*[_penalty_signature(v.claim.text) for v in same]) if same else set()
+            if cw and len(cw & pooled) / len(cw) >= 0.85 and sig <= pooled_sig:        # the claims on this provision say it together
+                continue
+            # a claim already IS this text, word for word, and leaves out none of its penalty
+            if any(match_quote(v.claim.text, units[k])[0] and sig <= _penalty_signature(v.claim.text) for v in same):
+                continue
+            if cw and not any(len(cw & s) / len(cw) >= 0.75 for s in stated):          # not already said by a claim's own text
+                out.append(Claim(text=units[k], evidence_ids=[eid], quote=units[k], role="law", claim_id=f"S{len(out) + 1}"))
+                stated.append(cw)
+    out = out[:STATUTE_TEXT_MAX + (4 if profile.wants_all else 0)]
+    if not ablated("companion_provision"):
+        out += _companion_provision(question, verified, store)
+    for i, c in enumerate(out, 1):
+        c.claim_id = f"S{i}"
+    ok, _ = verify_claims(out, store.items, question)
     return ok
 
 
@@ -439,6 +547,16 @@ def _drop_echoes(question: str, verified: List[ClaimVerdict]):
     drop = [ClaimVerdict(claim=v.claim, supported=False, status="rejected",
                          reasons=["restates the question without adding legal content"], coverage=v.coverage) for v in echo]
     return keep, drop
+
+
+def _explain_langs(languages, explain, plan: Dict[str, Any], style: Optional[str]) -> List[str]:
+    """The languages the explainer will write in; empty when no plain-language version is wanted. Known once the plan exists."""
+    langs = [l for l in (languages or []) if l in LANGS]
+    if not langs and (explain or (explain is None and plan["language"] != "english")):
+        langs = [plan["language"]]
+    if style == "simple" and not langs:
+        langs = ["english"]                      # simple English = the Outline (explainer) agent on the verified answer
+    return langs
 
 
 def _explain(ctx: RunContext, answer: str, langs: List[str], style: Optional[str] = None) -> Dict[str, str]:

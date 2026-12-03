@@ -19,7 +19,7 @@
 
 <div class="app">
   <header class="top-bar">
-    <nav class="links left" aria-label="Pages">
+    <nav class="links left keep" aria-label="Pages">
       <a class="link" href="/" target="_blank" rel="noopener">Person's chat</a>
       <a class="link on" href="/lawyer">Lawyer desk</a>
       <a class="link" href="/agents" target="agents-3d">Agents in 3D</a>
@@ -94,7 +94,11 @@ async function refresh() {
   const items = pending.map(task => {
     const button = el("button", "ticket" + (task.id === selected ? " on" : ""));
     button.append(el("span", "", task.question), el("span", "source", `${task.id} · ${new Date(task.created_at * 1000).toLocaleString()}`));
-    button.onclick = () => show(task);
+    button.onclick = () => {
+      show(task);
+      // one column (a phone): the ticket opens below the whole list, so bring it into view
+      if (matchMedia("(max-width: 860px)").matches) $("detail").scrollIntoView({ behavior: "smooth", block: "start" });
+    };
     return button;
   });
   $("list").replaceChildren(el("div", "label", `${pending.length} waiting`), ...items);

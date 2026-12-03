@@ -140,7 +140,8 @@ function noteBox(text) {
 function showAnswer(body, data, animate, reviewed) {
   const answer = personAnswer(data);
   body.replaceChildren(answer);
-  if (reviewed) body.prepend(el("span", "pill ok", "✓ Reviewed by a lawyer"));
+  // the lawyer badge only when the record itself says a lawyer approved it, never for a merely saved or held answer
+  if (reviewed && (data.status === "approved" || data.review_status === "approved")) body.prepend(el("span", "pill ok", "✓ Reviewed by a lawyer"));
   if (data.note) body.append(noteBox(data.note));
   if (data.helplines && data.helplines.length) body.append(helpBox(data.helplines));
   // when no answer could be given, the sources are what the person gets: show them open
@@ -186,7 +187,7 @@ function watch(body, id, chatId) {
 const STYLES = { short: "Short", detailed: "Detailed", long: "Long", simple: "Simple English", structured: "Structured" };
 
 function compactReply(data) {
-  return { q: data.q || "", style: data.style || "detailed", text: data.text || "", clarify: !!data.needs_clarification, citations: (data.citations || []).slice(0, 8).map(c => ({
+  return { q: data.q || "", style: data.style || "detailed", text: data.text || "", clarify: !!data.needs_clarification, pending: data.run_status === "pending_human_review", citations: (data.citations || []).slice(0, 8).map(c => ({
     name: c.legal_reference || c.doc_name || c.act_name || "Source", no: c.source_no || "",
     snippet: String(c.snippet || c.text || "").slice(0, 700) })) };
 }
@@ -194,6 +195,8 @@ function compactReply(data) {
 function showReply(body, reply, animate) {
   const answer = formatAnswer(reply.text);
   body.replaceChildren(answer);
+  // held for a lawyer: the draft is shown, marked as NOT approved (sources were checked by the system, not by a lawyer)
+  if (reply.pending) body.prepend(el("span", "pill wait", "Awaiting lawyer review · not approved"));
   if (reply.citations && reply.citations.length) {
     const details = el("details", "cites");
     details.append(el("summary", "", `View citations (${reply.citations.length})`));
@@ -314,6 +317,17 @@ function fresh() {
   $("box").focus();
 }
 
+// The 3D room shows each agent under the name on its name tag (NAMES in lexcrew/agents.js). A status line that starts with
+// an agent's registry name gets that name in front, so the chat and the room speak of the same agent: "LexScan (Legislation Research): …".
+const ROOM_NAMES = { supervisor: "Nexus", legislation_research: "LexScan", rules_research: "RuleTrace", case_law_research: "CaseTrace",
+                     legal_analysis: "Insight", opposing_counsel: "Counterpoint", citation_checker: "CiteProof", compliance: "RiskShield",
+                     scribe: "Scribe", explainer: "Outline", human_review: "Lawyer Review" };
+const agentIds = {};                               // registry name -> agent id, learnt from the stream's agent frames
+function roomName(text) {
+  const cut = text.indexOf(": "), name = cut > 0 ? text.slice(0, cut) : "", alias = ROOM_NAMES[agentIds[name]];
+  return !alias || name.toLowerCase().includes(alias.toLowerCase()) ? text : `${alias} (${name})${text.slice(cut)}`;
+}
+
 async function send(text, style) {
   text = text.trim();
   style = style || currentStyle();
@@ -382,17 +396,19 @@ async function send(text, style) {
       if (near) toBottom();
     };
     const handle = ev => {
+      if (ev.type === "agent" && ev.agent_name) agentIds[ev.agent_name] = ev.agent_id;
       if (ev.seq != null) { if (ev.seq <= lastSeq) return; lastSeq = ev.seq; }       // reconnect overlap: each event once
       if (ev.type === "run") {
         runId = ev.run_id; cached = !!ev.cached;
         if (!body.querySelector("a.runlink")) {
           const link = el("a", "link runlink", ev.cached ? "Cached answer: replay the run that produced it ↗" : "Watch this run live in 3D ↗");
-          link.href = ev.url; link.target = "agents-3d"; link.style.display = "block";
+          link.href = ev.url + (ev.cached ? "&cached=1" : ""); link.target = "agents-3d"; link.style.display = "block";
           working.after(link);
         }
-        if (!ev.cached && !ev.resumed) { try { new BroadcastChannel("lexcrew-runs").postMessage({ run_id: ev.run_id }); } catch {} }
+        // An open 3D room follows the run. A cached answer starts no run: the room is told which earlier run produced it.
+        if (!ev.resumed) { try { new BroadcastChannel("lexcrew-runs").postMessage(ev.cached ? { run_id: ev.run_id, cached: true } : { run_id: ev.run_id }); } catch {} }
       }
-      else if (ev.type === "status") { if (!raw) working.textContent = ev.text; }
+      else if (ev.type === "status") { if (!raw) working.textContent = roomName(ev.text || ""); }
       else if (ev.type === "token") { raw += ev.text; if (!timer) timer = setTimeout(paint, 60); }
       else if (ev.type === "reset") { raw = ""; body.replaceChildren(working); }
       else if (ev.type === "final" || ev.type === "error") last = ev;
@@ -408,7 +424,10 @@ async function send(text, style) {
         buffer = events.pop();
         for (const chunk of events) {
           const line = chunk.split("\n").find(l => l.startsWith("data: "));
-          if (line) handle(JSON.parse(line.slice(6)));
+          if (!line) continue;
+          let frame = null;
+          try { frame = JSON.parse(line.slice(6)); } catch { /* a damaged frame is skipped; it is not a dropped connection */ }
+          if (frame) handle(frame);
         }
       }
     };
@@ -425,7 +444,7 @@ async function send(text, style) {
     clearTimeout(timer);
     if (!last) throw new Error("the answer stopped early");
     if (last.type === "error") throw new Error(last.text);
-    finish({ type: "answer", text: last.answer || "", citations: last.citations || [], needs_clarification: !!last.needs_clarification });
+    finish({ type: "answer", text: last.answer || "", citations: last.citations || [], needs_clarification: !!last.needs_clarification, run_status: last.run_status || "" });
   } catch (error) {
     finish({ type: "error", text: `Could not get an answer: ${error.message}` });
   }

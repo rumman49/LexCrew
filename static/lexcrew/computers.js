@@ -212,7 +212,7 @@ export function computer(css, screens = 1) {
   const depth = 0.62, middle = 0.62;
   part(new THREE.BoxGeometry(1.5, 0.05, depth), WHITE_DESK, 0, TOP, middle, desk);                       // desk top
   part(new THREE.BoxGeometry(0.42, TOP - FLOOR - 0.025, depth - 0.04), WHITE_DESK, 0.52, (TOP + FLOOR) / 2, middle, desk);   // drawers
-  for (const y of [0.42, 0.62, 0.82]) part(new THREE.BoxGeometry(0.4, 0.008, 0.01), SEAM, 0.52, y, middle - depth / 2 + 0.015, desk);
+  for (const y of [0.42, 0.62, 0.82]) part(new THREE.BoxGeometry(0.4, 0.014, 0.012), SEAM, 0.52, y, middle - depth / 2 + 0.015, desk);
   part(new THREE.BoxGeometry(0.04, TOP - FLOOR - 0.025, depth - 0.04), WHITE_DESK, -0.71, (TOP + FLOOR) / 2, middle, desk);  // side panel
   part(new THREE.BoxGeometry(1.4, 0.3, 0.02), WHITE_DESK, 0, TOP - 0.18, middle + depth / 2 - 0.03, desk);                  // modesty panel
   const shown = screens > 1 ? [monitor(css, -0.33, 0.28, desk), monitor(css, 0.33, -0.28, desk)] : [monitor(css, 0, 0, desk)];

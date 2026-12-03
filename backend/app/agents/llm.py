@@ -4,6 +4,7 @@ Every LLM agent call goes through `call_agent`, which resolves the model, enforc
 against the agent's Pydantic schema, counts the call and writes a (redacted) execution log entry.
 """
 import json
+import logging
 import re
 import time
 import uuid
@@ -16,6 +17,7 @@ from pydantic import BaseModel, ValidationError
 from app.agents import events, registry
 from app.agents.store import log_event
 
+logger = logging.getLogger(__name__)
 
 class RunCancelled(Exception):
     """Raised at a checkpoint after events.request_cancel(run_id)."""
@@ -58,8 +60,8 @@ class RunContext:
             if agent in self.tokens:
                 kw.setdefault("tokens", dict(self.tokens[agent]))
             events.emit(self.run_id, agent, event_type, status, task, **kw)
-        except Exception:
-            pass
+        except Exception:                             # the run goes on, but a lost event must be visible in the server log
+            logger.exception("agent event not recorded: run %s, agent %s, event %s (%s)", self.run_id, agent, event_type, status)
 
     def step(self, agent: str, status: str, ms: float = 0.0, **info) -> None:
         rec = {"agent": agent, "status": status, "ms": round(ms), **info}
