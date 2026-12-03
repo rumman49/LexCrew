@@ -20,14 +20,18 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agents")
 
 
-def require_admin(request: Request) -> None:
-    """Admin endpoints: X-Admin-Token must match AGENT_ADMIN_TOKEN when it is set; otherwise only loopback callers."""
+def is_admin(request: Request) -> bool:
     token = os.environ.get("AGENT_ADMIN_TOKEN", "")
     if token:
-        if not hmac.compare_digest(request.headers.get("x-admin-token", ""), token):
-            raise HTTPException(status_code=403, detail="Admin token required (X-Admin-Token).")
-    elif (request.client.host if request.client else "") not in ("127.0.0.1", "::1", "localhost", "testclient"):
-        raise HTTPException(status_code=403, detail="Admin endpoints are limited to localhost unless AGENT_ADMIN_TOKEN is set.")
+        return hmac.compare_digest(request.headers.get("x-admin-token", ""), token)
+    return (request.client.host if request.client else "") in ("127.0.0.1", "::1", "localhost", "testclient")
+
+
+def require_admin(request: Request) -> None:
+    """Admin endpoints: X-Admin-Token must match AGENT_ADMIN_TOKEN when it is set; otherwise only loopback callers."""
+    if not is_admin(request):
+        raise HTTPException(status_code=403, detail="Admin token required (X-Admin-Token)." if os.environ.get("AGENT_ADMIN_TOKEN")
+                            else "Admin endpoints are limited to localhost unless AGENT_ADMIN_TOKEN is set.")
 
 
 admin = [Depends(require_admin)]
@@ -42,6 +46,7 @@ class AskAgentsRequest(BaseModel):
     style: Optional[str] = None          # short | detailed | long | simple | structured (None: legacy bullet list)
     scribe: bool = False                 # let the Scribe agent write and stream the answer body
     request_id: Optional[str] = None     # idempotency key: a retried POST returns the same run
+    client_id: Optional[str] = None      # the browser's own random id: its runs are listed back to it (GET /runs)
 
 
 @router.post("/ask")
@@ -76,17 +81,24 @@ def start_run(req: AskAgentsRequest):
     if not q:
         raise HTTPException(status_code=400, detail="Query string cannot be empty.")
     run_id, created = runner.submit_ex(q, languages=req.languages, explain=req.explain, use_external=req.use_external,
-                                       style=req.style, scribe=req.scribe, request_id=req.request_id)
+                                       style=req.style, scribe=req.scribe, request_id=req.request_id,
+                                       owner=events.owner_key(req.client_id))
     return {"run_id": run_id, "created": created}
 
 
 @router.get("/runs")
 def list_runs(request: Request, limit: int = 30, kind: str = "production"):
-    """Run history. Production runs by default; benchmark/test runs only with kind=benchmark|test|all. The list shows other
-    people's questions, so it is limited to localhost unless AGENT_ADMIN_TOKEN is set and sent (a run's own id stays
-    sufficient to open that run)."""
-    require_admin(request)
-    return events.list_runs(min(max(limit, 1), 100), None if kind == "all" else kind)
+    """Run history. Production runs by default; benchmark/test runs only with kind=benchmark|test|all. The full list shows
+    other people's questions, so it is limited to localhost unless AGENT_ADMIN_TOKEN is set and sent. Any other browser
+    (a visitor through a tunnel) gets only the production runs it started itself, named by its X-Client-Id; a run's own
+    id stays sufficient to open that run."""
+    limit = min(max(limit, 1), 100)
+    if is_admin(request):
+        return events.list_runs(limit, None if kind == "all" else kind)
+    owner = events.owner_key(request.headers.get("x-client-id", "").strip()[:128])
+    if not owner:
+        require_admin(request)
+    return events.list_runs(limit, "production", owner=owner, strict=True)
 
 
 @router.post("/runs/{run_id}/cancel")

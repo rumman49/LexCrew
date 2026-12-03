@@ -787,9 +787,27 @@ async function showResult(tries = 0) {
   } catch { /* the events are already shown; the answer text is a bonus */ }
 }
 
+// This browser's own random id, shared by the chat and the 3D room (same origin). The server lists a remote browser only
+// the runs started under its id, so the room can follow a question asked in the chat through a tunnel as well.
+let clientIdValue = "";
+function clientId() {
+  if (clientIdValue) return clientIdValue;
+  try { clientIdValue = localStorage.getItem("lexcrew-client") || ""; } catch { /* private window */ }
+  if (!clientIdValue) {
+    clientIdValue = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+    try { localStorage.setItem("lexcrew-client", clientIdValue); } catch { /* kept for this page only */ }
+  }
+  return clientIdValue;
+}
+const listRuns = async () => {
+  const response = await fetch("/api/agents/runs?limit=30", { headers: { "X-Client-Id": clientId() } });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+};
+
 async function refreshRuns() {
   try {
-    const runs = await (await fetch("/api/agents/runs?limit=30")).json();
+    const runs = await listRuns();
     state.runs = runs;
     const select = $("runs");
     select.replaceChildren(new Option("Recorded runs…", ""));
@@ -948,7 +966,7 @@ $("form").onsubmit = async event => {
   $("send").disabled = true;
   try {
     const response = await fetch("/api/agents/runs", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: message }),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: message, client_id: clientId() }),
     });
     if (!response.ok) throw new Error(`the server answered ${response.status}`);
     const { run_id } = await response.json();
@@ -1002,7 +1020,7 @@ if (calm) $("spin").textContent = "Turn the room";
 let announced = new Set(state.runs.map(r => r.run_id));
 async function followNewRuns() {
   try {
-    const runs = await (await fetch("/api/agents/runs?limit=30")).json();
+    const runs = await listRuns();
     state.runs = runs;
     const current = state.runs.find(r => r.run_id === state.runId);
     const watchingLive = state.mode === "live" && !state.finished && current && ACTIVE.has(current.status);

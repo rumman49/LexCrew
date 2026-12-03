@@ -1,0 +1,361 @@
+{
+ "theft-general": {
+  "retrieved_before_priority": [
+   [
+    "The Indian Penal Code, 1860",
+    "411"
+   ],
+   [
+    "The Indian Penal Code, 1860",
+    "379"
+   ],
+   [
+    "The Indian Penal Code, 1860",
+    "439"
+   ],
+   [
+    "The Indian Penal Code, 1860",
+    "412"
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "328"
+   ],
+   [
+    "The Indian Penal Code, 1860",
+    "403"
+   ]
+  ],
+  "final": [
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "303",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "317",
+    "legacy_mapping",
+    "IPC 411"
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "314",
+    "legacy_mapping",
+    "IPC 403"
+   ]
+  ],
+  "rejected": [
+   {
+    "provision": "The Indian Penal Code, 1860 s.411",
+    "reason": "legacy provision replaced by its cross-checked current counterpart"
+   },
+   {
+    "provision": "The Indian Penal Code, 1860 s.379",
+    "reason": "legacy provision replaced by its cross-checked current counterpart"
+   },
+   {
+    "provision": "The Indian Penal Code, 1860 s.439",
+    "reason": "legacy provision replaced by its cross-checked current counterpart"
+   },
+   {
+    "provision": "The Indian Penal Code, 1860 s.412",
+    "reason": "legacy provision replaced by its cross-checked current counterpart"
+   },
+   {
+    "provision": "The Bharatiya Nyaya Sanhita, 2023 s.328",
+    "reason": "special-circumstance provision (title) or cut by the result cap"
+   },
+   {
+    "provision": "The Indian Penal Code, 1860 s.403",
+    "reason": "legacy provision replaced by its cross-checked current counterpart"
+   }
+  ]
+ },
+ "theft-railway": {
+  "retrieved_before_priority": [
+   [
+    "The Railway Property (Unlawful Possession) Act, 1966",
+    "3"
+   ],
+   [
+    "The Indian Penal Code, 1860",
+    "403"
+   ],
+   [
+    "The Indian Penal Code, 1860",
+    "439"
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "328"
+   ],
+   [
+    "The Electricity Act, 2003",
+    "137"
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "303"
+   ]
+  ],
+  "final": [
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "303",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Railway Property (Unlawful Possession) Act, 1966",
+    "3",
+    null,
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "314",
+    "legacy_mapping",
+    "IPC 403"
+   ]
+  ],
+  "rejected": [
+   {
+    "provision": "The Indian Penal Code, 1860 s.403",
+    "reason": "legacy provision replaced by its cross-checked current counterpart"
+   },
+   {
+    "provision": "The Indian Penal Code, 1860 s.439",
+    "reason": "legacy provision replaced by its cross-checked current counterpart"
+   },
+   {
+    "provision": "The Bharatiya Nyaya Sanhita, 2023 s.328",
+    "reason": "special-circumstance provision (title) or cut by the result cap"
+   },
+   {
+    "provision": "The Electricity Act, 2003 s.137",
+    "reason": "special-circumstance provision dropped: the question does not mention that circumstance"
+   }
+  ]
+ },
+ "ipc-302": {
+  "retrieved_before_priority": null,
+  "final": [
+   [
+    "The Indian Penal Code, 1860",
+    "302",
+    null,
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "103",
+    "legacy_mapping",
+    "IPC 302"
+   ]
+  ],
+  "rejected": []
+ },
+ "murder-post-2024": {
+  "retrieved_before_priority": [
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "105"
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "110"
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "140"
+   ],
+   [
+    "The Bharatiya Nagarik Suraksha Sanhita, 2023",
+    "480"
+   ],
+   [
+    "The Public Examinations (Prevention of Unfair Means) Act, 2024",
+    "10"
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "101"
+   ]
+  ],
+  "final": [
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "103",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "101",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "100",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "105",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "110",
+    null,
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "140",
+    null,
+    null
+   ]
+  ],
+  "rejected": [
+   {
+    "provision": "The Bharatiya Nagarik Suraksha Sanhita, 2023 s.480",
+    "reason": "special-circumstance provision (title) or cut by the result cap"
+   },
+   {
+    "provision": "The Public Examinations (Prevention of Unfair Means) Act, 2024 s.10",
+    "reason": "special-circumstance provision (title) or cut by the result cap"
+   }
+  ]
+ },
+ "pre-2024": {
+  "retrieved_before_priority": [],
+  "final": [
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "358",
+    "transition_savings",
+    null
+   ]
+  ],
+  "rejected": []
+ },
+ "A-flight": {
+  "retrieved_before_priority": [
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "105"
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "110"
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "103"
+   ]
+  ],
+  "final": [
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "103",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "101",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "100",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "105",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "1",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nagarik Suraksha Sanhita, 2023",
+    "84",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nagarik Suraksha Sanhita, 2023",
+    "356",
+    "offence_catalog",
+    null
+   ]
+  ],
+  "rejected": [
+   {
+    "provision": "The Bharatiya Nyaya Sanhita, 2023 s.110",
+    "reason": "special-circumstance provision (title) or cut by the result cap"
+   }
+  ]
+ },
+ "B-citizen-abroad": {
+  "retrieved_before_priority": [],
+  "final": [
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "1",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nagarik Suraksha Sanhita, 2023",
+    "208",
+    "offence_catalog",
+    null
+   ]
+  ],
+  "rejected": []
+ },
+ "C-foreigner-abroad": {
+  "retrieved_before_priority": [
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "303"
+   ]
+  ],
+  "final": [
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "303",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nyaya Sanhita, 2023",
+    "1",
+    "offence_catalog",
+    null
+   ],
+   [
+    "The Bharatiya Nagarik Suraksha Sanhita, 2023",
+    "208",
+    "offence_catalog",
+    null
+   ]
+  ],
+  "rejected": []
+ }
+}

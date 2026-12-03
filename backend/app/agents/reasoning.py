@@ -135,7 +135,7 @@ def run_scribe(ctx: RunContext, question: str, verified: List[ClaimVerdict], not
     text = stream_text(ctx, "scribe", agent.system_prompt, user, max_tokens=b["max_tokens"], num_ctx=b["num_ctx"])
     if text is None:
         return None, "the writing model produced no usable output"
-    ok, why = scribe_ok(text, verified, notes, style, profile, truncated=bool(ctx.truncated.get("scribe")))
+    ok, why = scribe_ok(text, verified, notes, style, profile, truncated=bool(ctx.truncated.get("scribe")), evidence=evidence)
     return (text, "") if ok else (None, why)
 
 

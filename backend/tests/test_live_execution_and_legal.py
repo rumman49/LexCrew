@@ -307,9 +307,13 @@ class QualityRegressionTests(unittest.TestCase):
         s = store(bns(THEFT))
         ok, _ = verify_claims([Claim(text="Theft is punishable with imprisonment up to three years", evidence_ids=["E1"]),
                                Claim(text="Theft under section 303 of the BNS is punishable", evidence_ids=["E1"])], s.items)
-        keep, drop = _drop_echoes("What is the punishment for theft under section 303 of the BNS?", ok)
-        self.assertEqual(len(drop), 1)
+        q = "What is the punishment for theft under section 303 of the BNS?"
+        keep, drop = _drop_echoes(q, ok[1:])                      # the echo alone is not an answer
+        self.assertEqual((len(keep), len(drop)), (0, 1))
         self.assertEqual(drop[0].reasons, ["restates the question without adding legal content"])
+        keep, drop = _drop_echoes(q, ok)                          # beside verified legal content it is the direct answer
+        self.assertEqual((len(keep), len(drop)), (2, 0))
+        self.assertEqual(keep[1].claim.role, "answer")
         self.assertIn("three years", keep[0].claim.text)
 
     def test_named_landmark_case_not_retrieved_is_disclosed(self):

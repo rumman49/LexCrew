@@ -33,6 +33,7 @@ ACTS: Dict[str, Act] = {a.code: a for a in (
     Act("CONSUMER", "Consumer Protection"),
     Act("HMA", "Hindu Marriage Act"),
     Act("CONST", "Constitution of India"),
+    Act("POCSO", "Protection of Children from Sexual Offences"),
 )}
 
 # Lowercase aliases per act. Hindi/Devanagari spellings are included because queries arrive in Hindi too.
@@ -56,6 +57,8 @@ ALIASES: Dict[str, Tuple[str, ...]] = {
     "INCOMETAX": ("income-tax act", "income tax act"),
     "CONSUMER": ("consumer protection act",),
     "HMA": ("hindu marriage act",),
+    "POCSO": ("pocso act", "pocso", "protection of children from sexual offences act",
+              "protection of children from sexual offences", "पॉक्सो"),
     "CONST": ("constitution of india", "constitution", "samvidhan", "संविधान"),
 }
 

@@ -8,6 +8,19 @@ function el(tag, className, text) {
   return node;
 }
 
+// This browser's own random id, shared by the chat and the 3D room (same origin). The server lists a remote browser only
+// the runs started under its id, so the room can follow a question asked in the chat through a tunnel as well.
+let clientIdValue = "";
+function clientId() {
+  if (clientIdValue) return clientIdValue;
+  try { clientIdValue = localStorage.getItem("lexcrew-client") || ""; } catch { /* private window */ }
+  if (!clientIdValue) {
+    clientIdValue = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+    try { localStorage.setItem("lexcrew-client", clientIdValue); } catch { /* kept for this page only */ }
+  }
+  return clientIdValue;
+}
+
 // Agent names on screen. Tickets made earlier still hold the old names, so they are shown with the new ones.
 // Only text the system wrote is passed through here: never a person's words or the law's words.
 const AGENT_NAMES = {
@@ -256,7 +269,13 @@ function formatAnswer(text) {
   const inline = (parent, raw) => {
     for (const piece of String(raw).split(/(\[[^\]\n]{1,40}\])/)) {
       if (!piece) continue;
-      if (TAG.test(piece)) { parent.append(el("span", "ref", piece.slice(1, -1))); continue; }
+      if (TAG.test(piece)) {
+        // internal evidence ids (E1, E2) are never shown: the reader sees the source number used in "View citations"
+        const nums = piece.slice(1, -1).replace(/Source\s*/gi, "").replace(/E/gi, "");
+        const chip = el("sup", "ref", nums);
+        chip.title = "Source " + nums;
+        parent.append(chip); continue;
+      }
       piece.split(/\*\*(.+?)\*\*/).forEach((part, i) => { if (part) parent.append(i % 2 ? el("strong", "", part) : document.createTextNode(part)); });
     }
   };

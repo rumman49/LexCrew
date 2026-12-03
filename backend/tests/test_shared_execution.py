@@ -59,8 +59,13 @@ class StyleTests(unittest.TestCase):
             self.assertIn(notes[0], out)
             self.assertIn(answer_style.DISCLAIMER, out)
         self.assertEqual(heads["short"], ["## Short answer", "## Important"])
-        self.assertEqual(heads["detailed"], ["## Short answer", "## Details", "## Important"])
-        self.assertEqual(heads["structured"], ["## Issue", "## Rule and application", "## Conclusion", "## Important"])
+        self.assertEqual(heads["detailed"], ["## Short answer", "## Relevant law", "## Conclusion", "## Important"])
+        self.assertEqual(heads["structured"], ["## Issue", "## Rule", "## Conclusion", "## Important"])
+        v[1].claim.role = "application"                       # the default layout: Issue, Short answer, law, Application, Conclusion
+        full = answer_style.format_answer(v + [verdict("Murder is defined in section 101", ("E1",))], notes, "detailed",
+                                          question="Who does section 103 cover?")
+        self.assertEqual([l for l in full.splitlines() if l.startswith("## ")],
+                         ["## Issue", "## Short answer", "## Relevant law", "## Application", "## Conclusion", "## Important"])
         self.assertTrue(answer_style.format_answer(v, [], None).startswith("- "))      # legacy layout untouched
         self.assertIsNone(answer_style.normalize_style("bogus"))
 
@@ -230,6 +235,32 @@ class CancelAndRunnerTests(unittest.TestCase):
         # the kind survives a restart: it is rebuilt from the run's jsonl file
         events._runs.pop(bench, None)
         self.assertEqual(events.get_run(bench).kind, "benchmark")
+
+    def test_a_remote_browser_lists_only_the_runs_it_started(self):
+        """Through a tunnel the caller is not localhost: the 3D room still needs its own runs to follow them live."""
+        from app.api.agents_routes import router
+        def fake(q, **kw):
+            events.emit(kw["run_id"], "supervisor", "run_started", "working", "go", question=q, run_kind=kw["kind"],
+                        owner=kw["owner"] or None)
+            events.emit(kw["run_id"], "supervisor", "run_completed", "completed", "done", run_status="completed")
+            return {"status": "answered", "answer": "x", "citations": []}
+        orchestrator.run_multi_agent = fake
+        app = FastAPI()
+        app.include_router(router)
+        remote = TestClient(app, client=("203.0.113.9", 50000))
+        mine = remote.post("/api/agents/runs", json={"query": "remote browser own question", "client_id": "browser-a"}).json()["run_id"]
+        theirs = runner.submit("somebody else's question", owner=events.owner_key("browser-b"))
+        anon = runner.submit("a question with no owner")
+        time.sleep(0.6)
+        ids = lambda headers: {r["run_id"] for r in remote.get("/api/agents/runs?kind=all", headers=headers).json()}
+        self.assertEqual(ids({"X-Client-Id": "browser-a"}), {mine})
+        self.assertEqual(remote.get("/api/agents/runs").status_code, 403)                     # no id: still refused
+        self.assertEqual(ids({"X-Client-Id": "never-asked"}), set())
+        self.assertEqual(remote.post(f"/api/agents/runs/{mine}/cancel").status_code, 403)     # admin actions stay closed
+        self.assertTrue({mine, theirs, anon} <= {r["run_id"] for r in TestClient(app).get("/api/agents/runs?limit=100").json()})
+        # after a restart the owner is read back from the run's file
+        events._runs.pop(mine, None)
+        self.assertEqual(ids({"X-Client-Id": "browser-a"}), {mine})
 
 
 class CacheTests(unittest.TestCase):

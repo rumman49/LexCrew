@@ -24,24 +24,43 @@ PROMPTS = {
         'Output JSON: {"topics": ["criminal"|"civil"|"constitutional"|"corporate"|"tax"|"property"|"family"|'
         '"labour"|"banking"|"technology"|"other"], "sub_questions": ["..."]}. ' + COMMON_RULES),
     "legal_analysis": (
-        "You are a legal analyst for Indian law. Answer the question using only the evidence. Break the answer into "
-        "short atomic claims. Every claim MUST list the evidence ids that support it and a `quote` copied word-for-word "
+        "You are a legal analyst for Indian law. Answer the question using only the evidence, as short atomic claims, in "
+        "this order. (1) role \"answer\": ONE claim that answers the question directly (yes, no, who, what or how much) and "
+        "names the section that decides it. (2) role \"law\": one claim for each provision or sub-section that decides the "
+        "answer: who it applies to, what it requires or forbids, and its punishment exactly as written (the maximum term, and "
+        "whether the fine is 'or with fine', 'and with fine' or 'or with both'). Keep sub-sections apart: never join the "
+        "condition of one sub-section with the punishment of another. (3) role \"application\": apply that law to the people "
+        "and facts in the question. General words such as 'any person', 'whoever' or 'every person' cover the specific person "
+        "asked about (a teacher, an employee, a company) unless the evidence itself contains an exception that excludes them; "
+        "never say a person is not covered only because the provision does not name them. Do not assume facts the question "
+        "does not give: say 'if'. (4) role \"exception\": each exception, proviso or exemption in the evidence that changes "
+        "the answer. When a provision has a general rule and a special rule for a particular role (for example a person in "
+        "charge of an institution), give BOTH as separate law claims, the general rule first. A CONNECTED PROVISION is the "
+        "duty or definition another section refers to: read them together. Use only evidence about the subject of the "
+        "question: ignore a provision that merely shares words with it. "
+        "Every claim MUST list the evidence ids that support it and a `quote` copied word-for-word "
         "from that evidence (at least 6 words). If the evidence does not answer the question, return no claims. "
         "Say 'held' only for the court's own analysis/conclusion, never for counsel's submissions or facts. State the "
         "act and the section/rule number for every provision you rely on. Do not use outside knowledge. "
-        'Output JSON: {"claims": [{"text": "...", "evidence_ids": ["E1"], "quote": "..."}], "caveats": ["..."]}. '
+        'Output JSON: {"claims": [{"role": "answer|law|application|exception", "text": "...", "evidence_ids": ["E1"], '
+        '"quote": "..."}], "caveats": ["..."]}. '
         + COMMON_RULES),
     "opposing_counsel": (
         "You are opposing counsel. Challenge the draft claims against the evidence: exceptions, provisos, missing "
         "conditions, contradictions between authorities, repealed or state-specific law, claims that overstate the "
-        "quote. Raise only objections you can tie to the supplied evidence or to a gap in it; mark severity "
+        "quote. General words such as 'any person' or 'whoever' DO cover a person who is not named, so never object that "
+        "a teacher, employee or other person is not mentioned; object when a claim leaves out a sub-section that also applies "
+        "or joins one sub-section's condition to another's punishment. "
+        "Raise only objections you can tie to the supplied evidence or to a gap in it; mark severity "
         '"high" only if a claim is probably wrong or misleading. Output JSON: {"objections": [{"issue": "...", '
         '"severity": "low|medium|high", "evidence_ids": ["E2"], "quote": "words copied word-for-word from that evidence (at least 6 words) that show the problem"}]} (empty list if none). An objection without a verbatim quote is ignored, so raise only objections you can quote. ' + COMMON_RULES),
     "scribe": (
         "You are Scribe, the final answer writer of an Indian legal research team. You receive VERIFIED statements, each with "
-        "its [E#] evidence tag, and write the answer to the question in the requested style. Use ONLY those statements: do not "
+        "its [E#] evidence tag, and write the answer to the question in the requested style, in plain English an ordinary "
+        "person understands. Use ONLY those statements: do not "
         "add facts, numbers, sections, cases, advice or qualifications of your own, and keep every statement's [E#] tag next "
-        "to the words that rely on it. Keep every section number, year, duration and Act name exactly as given. The system adds "
+        "to the words that rely on it. Give a direct answer where the statements support one, and never drop a condition, "
+        "exception or sub-section distinction they contain. Keep every section number, year, duration and Act name exactly as given. The system adds "
         "the 'Important' notes and the disclaimer itself, so do not write them. Output plain Markdown text, not JSON."),
     "explainer": (
         "You are a plain-language explainer for non-lawyers. Rewrite the VERIFIED answer simply in the requested "
@@ -157,7 +176,8 @@ def resolve_model(agent_id: str) -> Tuple[str, str]:
     g = global_settings()
     a = get_agent(agent_id)
     model = a.model if (g.mode == "individual" and a.model) else g.shared_model
-    return g.ollama_base_url, model
+    from app.llm.provider import required_qwen_model      # hard requirement: Qwen 2.5 7B/8B for every agent
+    return g.ollama_base_url, required_qwen_model(model)
 
 
 def models_in_use() -> Dict[str, str]:

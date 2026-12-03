@@ -430,6 +430,17 @@ def run_legal_rag_chain(
             "documents_count": 0
         }
 
+    # An ambiguous accusation gets one clarifying question on every answer path (the multi-agent run has the same gate), so the
+    # older /ask, /agent/ask and fallback paths never build a criminal case on a guess.
+    try:
+        from app.agents.clarify import needs_clarification
+        ask = needs_clarification(clean_q)
+    except Exception:
+        ask = None
+    if ask:
+        return {"query": query, "answer": ask, "citations": [], "provider": provider or settings.DEFAULT_LLM_PROVIDER,
+                "documents_count": 0, "needs_clarification": True}
+
     # If no relevant statutory context was retrieved from the database, decline directly without hallucinating
     if not retrieved_documents:
         if detected_lang == "hindi":

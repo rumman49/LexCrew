@@ -54,6 +54,17 @@ SCENARIO = re.compile(r"\b(i|my|me|we|our|someone|somebody|he|she|they|police|em
                       r"arrest\w*|stole\w*|cheat\w+|asked|demand\w*|took|taken|fired|harass\w*)\b", re.I)
 
 
+def _adds_law(question: str, sub: str) -> bool:
+    """True when a planner sub-question names an Act or a provision number the user's question does not. The planner model
+    may split a question, never decide which statute it is about ("Sections 19 and 21" became "... of the Indian Penal Code")."""
+    from app.rag.legal_refs import strong_acts
+    have = {a.code for a in strong_acts(question)}
+    if any(a.code not in have for a in strong_acts(sub)):
+        return True
+    num = lambda t: {str(r.get("section_no") or r.get("article_no") or r.get("rule_no") or "") for r in extract_references(t)} - {""}
+    return bool(num(sub) - num(question))
+
+
 def classify_topics(q: str) -> List[str]:
     return [t for t, rx in TOPIC_WORDS.items() if re.search(rx, q, re.I)] or ["other"]
 
@@ -83,7 +94,7 @@ def supervisor_plan(question: str, ctx: RunContext, use_llm: bool = True, style:
         out, err = call_agent(ctx, "supervisor", f"Question: {question}", PlanOutput)
         if out:
             plan["planner"] = "llm"
-            subs = [s.strip() for s in out.sub_questions if 8 < len(s.strip()) < 400][:3]
+            subs = [s.strip() for s in out.sub_questions if 8 < len(s.strip()) < 400 and not _adds_law(question, s)][:3]
             plan["sub_questions"] = ([question] + [s for s in subs if s != question])[:4] if general_mode() and subs else (subs or [question])
             plan["topics"] = sorted(set(topics) | {t.lower() for t in out.topics if t.lower() in TOPIC_WORDS})
     # Question intelligence: what kind of question is it and how deep must research and analysis go? (deterministic)

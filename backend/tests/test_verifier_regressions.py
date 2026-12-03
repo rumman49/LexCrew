@@ -251,3 +251,55 @@ class ExtractiveAndPipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LegalAuditRepairs(unittest.TestCase):
+    """Repairs from the 2026-12-03 audit (POCSO sections 19/21 were the failing example; nothing here is keyed to them)."""
+    S21 = ("21. Punishment for failure to report or record a case.—(1) Any person, who fails to report the commission of an offence "
+           "under sub-section (1) of section 19 shall be punished with imprisonment of either description which may extend to six "
+           "months or with fine or with both.\n(2) Any person, being in-charge of any company or an institution who fails to report "
+           "the commission of an offence in respect of a subordinate under his control, shall be punished with imprisonment for a "
+           "term which may extend to one year and with fine.")
+
+    def test_fine_as_alternative_is_not_accepted_as_an_addition(self):
+        from app.agents.verify import _fine_conjunction_problems as f
+        self.assertTrue(f("A person who fails to report can be punished with imprisonment up to six months and with fine", self.S21))
+        self.assertTrue(f("The person in charge faces imprisonment up to one year or with fine", self.S21))
+        self.assertFalse(f("A person who fails to report faces imprisonment up to six months, or with fine, or with both", self.S21))
+        self.assertFalse(f("The person in charge faces imprisonment up to one year and with fine", self.S21))
+        self.assertFalse(f("Failure to report is punishable", self.S21))
+
+    def test_pocso_is_a_named_act(self):
+        from app.rag.legal_refs import extract_references, strong_acts
+        self.assertEqual([a.needle for a in strong_acts("Who must report a suspected POCSO offence?")],
+                         ["Protection of Children from Sexual Offences"])
+        self.assertEqual(extract_references("section 21 of the POCSO Act")[0]["act_code"], "POCSO")
+
+    def test_planner_cannot_add_an_act_or_section(self):
+        from app.agents.research import _adds_law
+        q = "What is the difference between Sections 19 and 21?"
+        self.assertTrue(_adds_law(q, "What are Sections 19 and 21 of the Indian Penal Code?"))
+        self.assertTrue(_adds_law(q, "What does Section 23 say?"))
+        self.assertFalse(_adds_law(q, "What does Section 19 require?"))
+
+    def test_bare_section_from_several_acts_asks_which_act(self):
+        from app.agents.clarify import ambiguous_provision
+        from app.agents.schemas import EvidenceItem
+        ev = lambda i, t, s: EvidenceItem(id=f"E{i}", kind="legislation", title=t, provision="Section 23", text="x", score=s)
+        close = [ev(1, "The Water Act, 1974", 0.72), ev(2, "The Jamia Millia Islamia Act, 1988", 0.70)]
+        self.assertIn("Which Act", ambiguous_provision("What is the purpose of Section 23?", close) or "")
+        self.assertIsNone(ambiguous_provision("What is the purpose of Section 23 of the POCSO Act?", close))
+        self.assertIsNone(ambiguous_provision("What is the purpose of Section 23?", [close[0], ev(2, "The Other Act, 1990", 0.40)]))
+        self.assertIsNone(ambiguous_provision("What is the purpose of Section 23?", close[:1]))
+
+    def test_negative_answer_resting_on_a_negative_quote_is_verified(self):
+        from app.agents.schemas import EvidenceItem
+        from app.agents.verify import check_claim as cc
+        ev = {"E1": EvidenceItem(id="E1", kind="legislation", title="The Protection of Children from Sexual Offences Act, 2012",
+                                 provision="Section 21", text=self.S21 + "\n(3) The provisions of sub-section (1) shall not apply to a child under this Act.")}
+        ok = cc(Claim(text="No, a child cannot be punished for failing to report an offence", evidence_ids=["E1"],
+                      quote="The provisions of sub-section (1) shall not apply to a child"), ev)
+        self.assertEqual(ok.status, "verified")
+        bad = cc(Claim(text="No, a child cannot be punished for failing to report an offence", evidence_ids=["E1"],
+                       quote="Any person, who fails to report the commission of an offence"), ev)
+        self.assertEqual(bad.status, "needs_check")

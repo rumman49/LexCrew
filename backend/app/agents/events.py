@@ -55,6 +55,12 @@ class RunLog:
 _runs: "OrderedDict[str, RunLog]" = OrderedDict()
 
 
+def owner_key(client_id: Optional[str]) -> str:
+    """Short hash of the id a browser (or chat) names itself with. Runs are stored under the hash, never the id."""
+    import hashlib
+    return hashlib.sha1(client_id.encode()).hexdigest()[:10] if client_id else ""
+
+
 def _path(run_id: str):
     d = state_dir() / "runs"
     d.mkdir(parents=True, exist_ok=True)
@@ -190,6 +196,7 @@ def events_after(run_id: str, after: int = 0) -> List[Dict[str, Any]]:
 
 
 _file_cache: Dict[str, Any] = {}          # path -> (mtime, size, summary): listing never re-parses an unchanged run file
+_file_owner: Dict[str, str] = {}          # run_id -> owner hash of a stored run (kept out of the summary sent to clients)
 
 
 def _file_summary(f) -> Optional[Dict[str, Any]]:
@@ -208,6 +215,11 @@ def _file_summary(f) -> Optional[Dict[str, Any]]:
         run = RunLog(f.stem, first.get("data", {}).get("question", ""))
         run.started = first["timestamp"]
         run.kind = first.get("data", {}).get("run_kind") or "production"
+        for ln in lines[:3]:                  # run_started carries the owner; a run_queued event may come before it
+            owner = json.loads(ln).get("data", {}).get("owner")
+            if owner:
+                _file_owner[f.stem] = owner
+                break
         for ln in lines[-12:]:
             ev = json.loads(ln)
             _apply_run_status(run, ev)
@@ -227,8 +239,13 @@ def run_is_stale(f, mtime: float) -> bool:
     return time.time() - mtime > 1800
 
 
-def list_runs(limit: int = 30, kind: Optional[str] = "production", owner: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Run history, newest first. `kind=None` lists every kind; benchmark and test runs never appear in the default view."""
+def list_runs(limit: int = 30, kind: Optional[str] = "production", owner: Optional[str] = None,
+              strict: bool = False) -> List[Dict[str, Any]]:
+    """Run history, newest first. `kind=None` lists every kind; benchmark and test runs never appear in the default view.
+    `owner` keeps that owner's runs plus runs of unknown owner; with `strict` only runs that owner started (the view a
+    remote browser gets), and nothing at all when the owner is empty."""
+    if strict and not owner:
+        return []
     seen: Dict[str, Dict[str, Any]] = {}
     with _lock:
         for r in _runs.values():
@@ -246,6 +263,8 @@ def list_runs(limit: int = 30, kind: Optional[str] = "production", owner: Option
                     seen[f.stem] = sm
     rows = [s for s in seen.values() if kind is None or s.get("kind", "production") == kind]
     if owner:
-        owners = {r.run_id: r.owner for r in _runs.values()}
-        rows = [s for s in rows if owners.get(s["run_id"], "") in ("", owner)]
+        with _lock:
+            owners = {r.run_id: r.owner for r in _runs.values()}
+        allowed = (owner,) if strict else ("", owner)
+        rows = [s for s in rows if (owners.get(s["run_id"]) or _file_owner.get(s["run_id"], "")) in allowed]
     return sorted(rows, key=lambda s: s["started"], reverse=True)[:limit]

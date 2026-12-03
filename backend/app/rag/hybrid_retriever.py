@@ -23,6 +23,7 @@ from app.core.config import settings
 from app.rag.bm25_index import get_bm25_index, reset_bm25_index
 from app.rag.corpus_store import get_corpus_store, reset_corpus_store
 from app.rag.legal_refs import extract_references, strong_acts
+from app.rag.limitation import with_limitation_anchors
 from app.rag.query_filters import QueryFilters, describe, make_predicate, parse_filters
 from app.rag.strategies import cross_references, expand_legal_terms, topic_queries
 from app.rag.reranker import get_shared_reranker, legal_rerank
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 RRF_K = 60            # standard reciprocal-rank-fusion constant
 CANDIDATE_POOL = 40   # per-retriever candidates before fusion
 RERANK_POOL = 30      # fused candidates passed to the reranker
+XREF_LEADERS = 3      # leading results whose same-act cross-references are followed
 EXACT_POOL_CAP = 12   # cap on unpinned exact hits so they cannot crowd out semantic candidates
 CONSENSUS_DEPTH = 10  # vector and BM25 must both rank a provision in their top N ...
 CONSENSUS_KEEP = 3    # ... for it to survive a below-threshold rerank (at most this many)
@@ -70,6 +72,10 @@ JUDGMENT_INTENT_RE = re.compile(
 LEGAL_MIN_STATUTE = float(os.environ.get('LEGAL_MIN_STATUTE', '0.62'))  # statutes: lay questions score lower
 CENTRAL_BONUS = float(os.environ.get('CENTRAL_BONUS', '0.08'))  # central acts over state acts when no state is named
 STATUTE_BONUS = float(os.environ.get('STATUTE_BONUS', '0.10'))          # ranking preference for statutes over cases
+# When the question names its Act the candidates are already restricted to that Act, so the off-topic gates below only
+# have to rank within it. The cross-encoder scores a correct section of a named Act at 0.55-0.60 for a lay question
+# ("Who must report a suspected POCSO offence?" -> section 19 at 0.557), which the general gate (0.62) rejected.
+LEGAL_MIN_NAMED_ACT = float(os.environ.get('LEGAL_MIN_NAMED_ACT', '0.55'))
 LEGAL_POOL = 10          # first-stage survivors scored by the cross-encoder
 LEGAL_MIN_SCORE = float(os.environ.get('LEGAL_MIN_SCORE', '0.65'))  # calibrated on the full benchmark
 JUDGMENT_MIN_SCORE = 0.3  # minimum rerank score for a judgment to be shown
@@ -194,7 +200,18 @@ class LegalHybridRetriever:
             return docs
         have = {provision_key(d.metadata) for d in docs}
         store, added = get_corpus_store(), []
-        for ref in cross_references(lead, limit=limit + 2):
+        # The provisions cited by the leading results of the SAME act are followed, not only those of the first one: a
+        # punishment section ("fails to report ... under sub-section (1) of section 19") must bring the duty it enforces
+        # even when another section of the act happens to rank above it.
+        leaders = [d for d in docs[:XREF_LEADERS] if d.metadata.get("document_type") != "judgment"
+                   and str(d.metadata.get("act_name")) == str(meta["act_name"])]
+        refs = []
+        for d in leaders:
+            for ref in cross_references(d, limit=limit + 2):
+                ref = {**ref, "cited_by": str(d.metadata.get("section_no") or d.metadata.get("article_no") or "")}
+                if (ref["kind"], ref["number"]) not in {(r["kind"], r["number"]) for r in refs}:
+                    refs.append(ref)
+        for ref in refs:
             kind = {"section": "section_no", "article": "article_no", "rule": "rule_no",
                     "regulation": "regulation_no"}.get(ref["kind"])
             if not kind:
@@ -209,6 +226,7 @@ class LegalHybridRetriever:
                     continue
                 d.metadata["rerank_score"] = lead.metadata.get("rerank_score")
                 d.metadata["retrieval_via"] = "cross_reference"
+                d.metadata["cited_by"] = ref.get("cited_by") or ""
                 have.add(provision_key(d.metadata))
                 added.append(d)
             if len(added) >= limit:
@@ -251,7 +269,10 @@ class LegalHybridRetriever:
         if named_refs:
             # The user named a provision and its act: answer from that provision or nothing.
             if pinned:
-                return dedupe_provisions(pinned)[:top_k]
+                return dedupe_provisions(self._with_current_counterparts(pinned))[:max(top_k, 3)]
+            mapped = self._mapped_current_law(named_refs)
+            if mapped:
+                return dedupe_provisions(mapped)[:max(top_k, 3)]
             store = get_corpus_store()
             all_indexed = all(store.has_act(r["act_needle"]) for r in named_refs)
             if all_indexed and all(r["type"] in ("rule", "regulation") for r in named_refs):
@@ -289,7 +310,11 @@ class LegalHybridRetriever:
                 # No indexed article with that number (the Constitution is not in this corpus).
                 logger.info(f"No article(s) {sorted(articles)} in the corpus; declining.")
                 return []
-        return docs
+        if not refs:
+            docs = self._prefer_current_law(query, docs, top_k)
+        # Limitation questions: the Schedule of periods and section 3 are added, since they rank below the
+        # Act's procedural sections for a lay question (rag/limitation.py).
+        return with_limitation_anchors(query, docs, top_k, predicate)
 
     # ----- exact / structured candidates -------------------------------------------------------
 
@@ -338,6 +363,59 @@ class LegalHybridRetriever:
         if ref["type"] == "regulation" and ref.get("regulation_no"):
             return {"regulation_no": ref["regulation_no"]}
         return {}
+
+    # ----- legacy <-> current law (rag/legal_transition.py) --------------------------------------------
+
+    @staticmethod
+    def _fetch_provision(needle: str, section: str) -> List[Document]:
+        return query_exact_provisions(section_no=str(section), act_needle=needle, limit=1)
+
+    def _with_current_counterparts(self, pinned: List[Document]) -> List[Document]:
+        """A named IPC/CrPC/Evidence Act provision keeps its own text first; its cross-checked BNS/BNSS/BSA counterpart follows."""
+        try:
+            from app.rag.legal_transition import add_counterparts
+            return add_counterparts(pinned, self._fetch_provision)
+        except Exception as e:
+            logger.warning(f"Legacy counterpart lookup failed: {e}")
+            return pinned
+
+    def _mapped_current_law(self, named_refs: List[Dict]) -> List[Document]:
+        """A legacy section that is NOT in the index is not a reason to refuse: answer from its mapped current provision."""
+        out: List[Document] = []
+        try:
+            from app.rag.legal_transition import PAIR_OF, current_counterparts
+            from app.rag import statute_mapping as sm
+            for ref in named_refs:
+                code = sm.canonical_act(ref.get("act_code") or ref.get("act_needle") or "")
+                if code not in PAIR_OF or ref["type"] != "section" or not ref.get("section_no"):
+                    continue
+                for new_code, sec, label in current_counterparts({"act_name": {"IPC": "Indian Penal Code, 1860",
+                        "CrPC": "Code of Criminal Procedure, 1973", "IEA": "Indian Evidence Act, 1872"}[code],
+                        "section_no": ref["section_no"]}):
+                    from app.rag.legal_transition import NEEDLE
+                    for d in self._fetch_provision(NEEDLE[new_code], sec):
+                        d.metadata.update(retrieval_via="legacy_mapping", replaces_legacy=f"{code} {ref['section_no']}",
+                                          mapped_provision=label, is_exact_match=True, rerank_score=0.9)
+                        out.append(d)
+        except Exception as e:
+            logger.warning(f"Mapped current-law lookup failed: {e}")
+        return out
+
+    def _prefer_current_law(self, query: str, docs: List[Document], top_k: int) -> List[Document]:
+        try:
+            from app.rag.legal_transition import prefer_current_law, with_transition_provisions
+            from app.rag.law_mapping_service import get_law_mapping_service
+            catalog = []
+            for om in get_law_mapping_service().match_offense_catalog(query)[:2]:
+                for sec in (om.get("pin") or om.get("new_sections", [])[:1]):
+                    catalog.append((om["new_act"], sec))
+            from app.rag.jurisdiction import pins as jurisdiction_pins
+            catalog += [(n, sec) for n, sec in jurisdiction_pins(query) if (n, sec) not in catalog]
+            docs = with_transition_provisions(query, docs, self._fetch_provision)
+            return prefer_current_law(query, docs, self._fetch_provision, top_k, catalog=catalog)
+        except Exception as e:
+            logger.warning(f"Current-law preference skipped: {e}")
+            return docs
 
     def _mapped_old_law(self, ref: Dict) -> List[Document]:
         """For a new-law section whose act is not indexed, returns the old-law section it replaced."""
@@ -411,6 +489,17 @@ class LegalHybridRetriever:
                 extra.append(store.vector_search(topic, k=CANDIDATE_POOL, predicate=topic_pred, collections=collections))
                 extra.append([bm25.docs[i] for i, _ in bm25.search(topic, k=CANDIDATE_POOL, predicate=topic_pred)])
 
+        named = strong_acts(query) if restrict_act else []
+        if named and not devanagari:
+            # The named Act gets its own candidate lists. Candidates were otherwise drawn from the whole corpus and only then
+            # restricted to the Act, so a question whose wording is closer to other statutes ("... only apprehended and has
+            # not yet occurred") reached the restriction with no provision of the named Act left.
+            act_needles = [a.needle.lower() for a in named]
+            def act_pred(m, _p=predicate):
+                return any(n in (m.get("act_name") or "").lower() for n in act_needles) and (_p is None or _p(m))
+            extra.append(store.vector_search(vquery, k=CANDIDATE_POOL, predicate=act_pred, collections=collections))
+            extra.append([bm25.docs[i] for i, _ in bm25.search(bm25_query, k=CANDIDATE_POOL, predicate=act_pred)])
+
         fused: Dict[str, float] = {}
         rep: Dict[str, Document] = {}
         for ranked in (pool, vector_docs, bm25_docs, *extra):
@@ -425,7 +514,6 @@ class LegalHybridRetriever:
 
         candidates = [rep[k] for k in sorted(fused, key=fused.get, reverse=True)]
 
-        named = strong_acts(query) if restrict_act else []
         if named:
             needles = [a.needle.lower() for a in named]
             candidates = [
@@ -435,6 +523,14 @@ class LegalHybridRetriever:
             if not candidates:
                 logger.info(f"No indexed provisions for act(s) named in query: {[a.code for a in named]}.")
                 return []
+        elif restrict_act:
+            # An act named by its full title ("Right to Information Act") rather than an alias: keep its
+            # provisions when the pool has any, so a topic expansion ("time limit" -> Limitation Act) cannot
+            # replace the act the question is about.
+            title = store.act_named_in(query)
+            own = [d for d in candidates if title in (d.metadata.get("act_name") or "").lower()] if title else []
+            if own:
+                candidates = own
 
         # Copies, so reranker metadata writes never leak into the shared BM25 documents.
         def copies(ds):
@@ -489,13 +585,17 @@ class LegalHybridRetriever:
                 strong = [d for d in ranked if provision_key(d.metadata) in agree][:CONSENSUS_KEEP]
                 if strong:
                     logger.info(f"Reranker below threshold; kept {len(strong)} provisions both retrievers agree on.")
+                elif named:
+                    # The Act is named, so the best-ranked provisions of that Act go to the second-stage gate.
+                    strong = ranked[:CONSENSUS_KEEP]
             # Judgments are long and generic ("State of ... v. ..."), so a weak score on one is usually an
             # unrelated question that happens to share vocabulary; they must clear a higher bar.
             strong = [d for d in strong if d.metadata.get("document_type") != "judgment"
                       or (d.metadata.get("rerank_score") or 0.0) >= JUDGMENT_MIN_SCORE]
             # Off-topic gate: the cross-encoder gives near-zero probability to questions the text does not answer.
             strong = [d for d in strong if d.metadata.get("legal_score", 1.0)
-                      >= (LEGAL_MIN_SCORE if d.metadata.get("document_type") == "judgment" else LEGAL_MIN_STATUTE)]
+                      >= (LEGAL_MIN_SCORE if d.metadata.get("document_type") == "judgment"
+                          else LEGAL_MIN_NAMED_ACT if named else LEGAL_MIN_STATUTE)]
             ranked = strong
         # Ranking ran on the best-matching chunk; the LLM gets the whole provision it belongs to.
         # merged() copies the chunk's metadata, so rerank scores carry over.

@@ -46,9 +46,19 @@ def call_llm(payload, provider: Optional[str] = None, model_name: Optional[str] 
         return build().invoke(payload)
 
 
+def required_qwen_model(requested: Optional[str] = None) -> str:
+    """Return a Qwen 2.5 7B/8B tag: the requested or configured one if it is qwen2.5 7b/8b, else qwen2.5:7b."""
+    for cand in (requested, settings.OLLAMA_MODEL):
+        if cand and re.match(r"^qwen2\.5(-instruct)?:(7|8)b", cand.strip().lower()):
+            return cand.strip()
+    return "qwen2.5:7b"
+
+
 def get_llm(provider: Optional[str] = None, model_name: Optional[str] = None) -> BaseChatModel:
     """Returns initialized LangChain ChatModel instance with fallback handling."""
-    selected_provider = (provider or settings.DEFAULT_LLM_PROVIDER).lower()
+    # Hard requirement: every generation uses local Ollama with Qwen 2.5 (7B/8B). Requested provider/model are ignored.
+    selected_provider = "ollama"
+    model_name = required_qwen_model(model_name)
 
     if selected_provider == "groq":
         target_model = model_name if (model_name and model_name.lower() != "groq") else "qwen/qwen3.8-27b"

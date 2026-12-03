@@ -27,9 +27,11 @@ CSV_CANDIDATE_PATHS = [
 OFFENSE_KEYWORDS_CATALOG = [
     {
         "name": "Murder / Hatya",
-        "keywords": [r"\b(hatya|murder|maar\s+diya|jaan\s+se\s+maar|katl|qatl)\b"],
+        "keywords": [r"\b(hatya|murder|maar\s+diya|jaan\s+se\s+maar|katl|qatl)\b",
+                     r"\b(kill(?:s|ed|ing)?|slay(?:s|ed|ing)?)\s+(?:a\s+|an\s+|the\s+|some\s*)?(?:person|man|woman|human|someone|somebody|people|him|her|them)\b"],
         "new_act": "The Bharatiya Nyaya Sanhita, 2023",
         "new_sections": ["103", "101", "105"],
+        "pin": ["103", "101", "100", "105"],
         "old_act": "The Indian Penal Code, 1860",
         "old_sections": ["302", "300", "304"],
         "summary": "Murder: Defined under BNS Section 101 (formerly IPC 300), punishable under BNS Section 103 (formerly IPC 302) with Death or Imprisonment for Life and Fine. Culpable homicide not amounting to murder is BNS Section 105 (formerly IPC 304)."
@@ -46,7 +48,7 @@ OFFENSE_KEYWORDS_CATALOG = [
     {
         "name": "Theft / Chori / Unauthorized Taking of Property or Vehicle",
         "keywords": [
-            r"\b(chori|theft|stolen|chura\s+liya|churaya|chori\s+ki)\b",
+            r"\b(chori|theft|thefts|steal(?:s|ing)?|stole|stolen|chura\s+liya|churaya|chori\s+ki)\b",
             r"\b(bina\s+puche|bina\s+ijazat|bina\s+permission|bina\s+bataye)\b",
             r"\b(gaadi|gadi|car|bike|motorcycle|scooter|vehicle|vahan|vaahan)\s+(?:le\s+gaya|chura|chori|le\s+li|uthaya|chala\s+li)\b",
             r"\b(temporary\s+deprivation|wapas\s+kar\s+di|le\s+kar\s+wapas)\b"
@@ -76,17 +78,17 @@ OFFENSE_KEYWORDS_CATALOG = [
         "summary": (
             "BNS Section 314 (formerly IPC Section 403) covers 'Dishonest misappropriation of property'. "
             "CRITICAL STATUTORY DISTINCTION: Section 314 is NOT for 'unauthorized use of vehicle'. "
-            "It penalizes dishonestly misappropriating or converting movable property to one's own use (punishable with imprisonment up to 2 years, or fine, or both)."
+            "It penalizes dishonestly misappropriating or converting movable property to one's own use (punishable under BNS 314 with imprisonment of either description for not less than six months and up to two years, and with fine)."
         )
     },
     {
         "name": "Cheating / Dhokhadhadi / 420",
         "keywords": [r"\b(cheating|fraud|dhokha|dhokhadhadi|420|thagi|fraudulent)\b"],
         "new_act": "The Bharatiya Nyaya Sanhita, 2023",
-        "new_sections": ["318", "316"],
+        "new_sections": ["318"],
         "old_act": "The Indian Penal Code, 1860",
         "old_sections": ["420", "415"],
-        "summary": "Cheating is defined under BNS Section 316 (formerly IPC 415) and punishable under BNS Section 318 (formerly IPC 420)."
+        "summary": "Cheating is defined in BNS Section 318(1) (formerly IPC 415) and punished under the later sub-sections of BNS Section 318 (the transition table pairs IPC 417 with 318(2) and IPC 420 with 318(4)). BNS Section 316 is criminal breach of trust, not cheating."
     },
     {
         "name": "Rape / Balaatkaar",
@@ -110,10 +112,10 @@ OFFENSE_KEYWORDS_CATALOG = [
         "name": "Voluntarily Causing Hurt / Marpeet",
         "keywords": [r"\b(marpeet|maarpeet|chot|assault|grievous\s+hurt|peeta|haathapaai)\b"],
         "new_act": "The Bharatiya Nyaya Sanhita, 2023",
-        "new_sections": ["115", "118"],
+        "new_sections": ["115", "117", "118"],
         "old_act": "The Indian Penal Code, 1860",
         "old_sections": ["323", "325", "326"],
-        "summary": "Voluntarily causing hurt is BNS Section 115 (formerly IPC 323); grievous hurt is BNS Section 118 (formerly IPC 325/326)."
+        "summary": "Voluntarily causing hurt is BNS Section 115 (formerly IPC 323). Grievous hurt is defined in BNS Section 116 and voluntarily causing grievous hurt is BNS Section 117 (formerly IPC 325); hurt or grievous hurt by dangerous weapons or means is BNS Section 118 (formerly IPC 324 and 326)."
     },
     {
         "name": "Dowry Death & Cruelty / Dahej",
@@ -353,6 +355,22 @@ class LawMappingService:
                 break
         return out
 
+    @staticmethod
+    def _tier_caveat(old_code: str, old_section: str) -> str:
+        """Machine cross-check tier of the pairing (statute_mapping), so the prompt never presents a raw table row as settled law."""
+        try:
+            from app.rag import statute_mapping as sm
+            recs = [r for r in sm.lookup(old_code, str(old_section).split(",")[0].strip()) if r["original_act"] == sm.canonical_act(old_code)]
+            tiers = sorted({sm.tier(r) for r in recs})
+        except Exception:
+            tiers = []
+        if not tiers:
+            return " [mapping status: not cross-checked; do not call these equivalent]"
+        txt = "/".join(tiers)
+        if set(tiers) <= {"exact", "restructured"}:
+            return f" [mapping status: {txt}; machine cross-checked, not verified by a lawyer]"
+        return f" [mapping status: {txt}; machine cross-checked, NOT verified by a lawyer; the provisions are NOT shown to be equivalent, so state the differences and do not say they are the same]"
+
     def _transition_line(self, source: str, section: str) -> Optional[str]:
         t = self.lookup_section(source, section)
         old_to_new = source in self.FAMILIES
@@ -365,6 +383,7 @@ class LawMappingService:
             return (f"- {source} Section {section} has no direct equivalent in "
                     f"{self._counterpart(source)} according to the transition table.")
         note = f" (relation: {rel})" if rel and rel != "exact" else ""
+        note += self._tier_caveat(old, t["from_section"])
         if old_to_new:
             return (f"- **Section Transition**: {old} Section {t['from_section']} ('{t['from_heading']}') is replaced by "
                     f"**{new} Section {t['to_section']}** ('{t['to_heading']}'){note}.")
@@ -398,13 +417,15 @@ class LawMappingService:
             return None
 
         guidance = (
-            "=== STATUTORY TRANSITION MAPPING (CURRENT LAW VS REPLACED LAW) ===\n"
+            "=== TRANSITION MAPPING: HAND-COMPILED AND NOT VERIFIED BY A LAWYER (CURRENT LAW VS REPLACED LAW) ===\n"
             "IMPORTANT LEGAL NOTICE ON APPLICABLE LAW:\n"
             "India replaced IPC 1860, CrPC 1973, and IEA 1872 with Bharatiya Nyaya Sanhita 2023 (BNS), "
             "Bharatiya Nagarik Suraksha Sanhita 2023 (BNSS), and Bharatiya Sakshya Adhiniyam 2023 (BSA), "
             "which came into full force on July 1, 2024.\n"
             "- Offenses committed ON OR AFTER July 1, 2024 MUST be charged under the NEW LAWS (BNS/BNSS/BSA).\n"
-            "- Offenses committed PRIOR TO July 1, 2024 continue under the OLD LAWS (IPC/CrPC/IEA).\n\n"
+            "- Offenses committed PRIOR TO July 1, 2024 continue under the OLD LAWS (IPC/CrPC/IEA), subject to the repeal and savings "
+            "provisions (BNS 358, BNSS 531, BSA 170), which also keep pending proceedings under the old law.\n"
+            "- The summaries below are hand-written and may be incomplete: the retrieved statute text, not this block, decides what a provision says.\n\n"
             "Applicable Mappings for this Query:\n"
             + "\n".join(transitions_found)
             + "\n\nWhen providing the legal explanation, explain BOTH the Current Law (BNS/BNSS) and the former law (IPC/CrPC) so the user has complete legal clarity."

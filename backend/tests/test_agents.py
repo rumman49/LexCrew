@@ -129,13 +129,18 @@ class VerifyTests(unittest.TestCase):
 
 class RegistryTests(unittest.TestCase):
     def test_shared_vs_individual_models(self):
-        registry.update_global({"mode": "shared", "shared_model": "m-shared"})
-        registry.update_agent("legal_analysis", {"model": "m-big"})
-        self.assertEqual(registry.resolve_model("legal_analysis")[1], "m-shared")
+        # every agent must run on Qwen 2.5 7B/8B: any other configured name is replaced, never used
+        registry.update_global({"mode": "shared", "shared_model": "qwen2.5:8b"})
+        registry.update_agent("legal_analysis", {"model": "qwen2.5:7b"})
+        self.assertEqual(registry.resolve_model("legal_analysis")[1], "qwen2.5:8b")
         registry.update_global({"mode": "individual"})
-        self.assertEqual(registry.resolve_model("legal_analysis")[1], "m-big")
-        self.assertEqual(registry.resolve_model("explainer")[1], "m-shared")     # no override -> shared
-        registry.update_global({"mode": "shared"})
+        self.assertEqual(registry.resolve_model("legal_analysis")[1], "qwen2.5:7b")
+        self.assertEqual(registry.resolve_model("explainer")[1], "qwen2.5:8b")     # no override -> shared
+        registry.update_agent("legal_analysis", {"model": "llama3:70b"})
+        self.assertEqual(registry.resolve_model("legal_analysis")[1], "qwen2.5:7b")   # not a Qwen 2.5 7B/8B tag -> coerced
+        registry.update_global({"mode": "shared", "shared_model": "m-shared"})
+        self.assertEqual(registry.resolve_model("legal_analysis")[1], "qwen2.5:7b")
+        registry.update_agent("legal_analysis", {"model": ""})
 
     def test_safety_agents_cannot_be_disabled(self):
         for a in ("citation_checker", "compliance", "human_review", "legal_analysis"):
@@ -287,12 +292,27 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn("Opposing remark", r["answer"])
         self.assertEqual(r["unverified_model_notes"], ["This is hypothetical; the BNS is not real law."])
 
-    def test_old_law_mapping_not_asserted(self):
+    def test_renumbered_only_mapping_is_stated_with_its_basis_and_not_held(self):
+        # IPC 302 -> BNS 103(1): the official table's own words are "No Change, except ... included as subsection" (tier
+        # `restructured`): delivered with that basis stated, never described as verified or exact
         llm = script(GOOD)
         r = run_multi_agent("What is IPC 302 now called in BNS section 103?", retriever=FakeRetriever([doc(MURDER)]), llm_fn=llm)
         flags = " ".join(r["compliance"]["flags"])
         self.assertIn("mapping", flags.lower())
+        self.assertIn("BNS 103(1)", flags)
+        self.assertNotIn("verified equivalent", flags.lower())
+        self.assertNotEqual(r["status"], "pending_human_review")
+
+    def test_partial_mapping_keeps_the_human_review(self):
+        # IPC 379 -> BNS 303(2) is `partial` (a penalty is added): never delivered as if established
+        llm = script(GOOD)
+        r = run_multi_agent("What is IPC 379 now called in BNS section 303?", retriever=FakeRetriever([doc(MURDER)]), llm_fn=llm)
         self.assertEqual(r["status"], "pending_human_review")
+
+    def test_old_law_mapping_with_a_changed_penalty_is_not_treated_as_verified(self):
+        from app.rag.statute_mapping import old_law_refs_verified
+        ok, notes = old_law_refs_verified([("Indian Penal Code", "379")])        # 379 -> 303(2): punishment figures differ
+        self.assertFalse(ok)
 
 
 class AdminGuardTests(unittest.TestCase):

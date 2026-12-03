@@ -66,6 +66,11 @@ def _normalize(rec: Dict) -> Dict:
     for k in PASSTHROUGH_FIELDS:
         if rec.get(k) not in (None, ""):
             meta[k] = rec[k]
+    # The pipeline files the Constitution's articles under section_no. They are articles: "Article 21"
+    # is looked up by article_no and must never match some act's section 21.
+    if (meta.get("section_no") and not meta.get("article_no") and not meta.get("schedule")
+            and "constitution of india" in meta["act_name"].lower()):
+        meta["article_no"] = meta.pop("section_no")
     return {k: v for k, v in meta.items() if v not in (None, "")}
 
 

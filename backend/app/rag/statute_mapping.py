@@ -224,6 +224,36 @@ def describe(r: Dict) -> str:
             f"Machine cross-checked, not verified by a lawyer.")
 
 
+# The raw table's own words for a change that is only a renumbering: one sentence, "No change", the only exception being that
+# the old section became a sub-section. Anything else (an added penalty, a replaced word, a clause that differs) is not matched.
+RENUMBER_ONLY = re.compile(r"^\s*no\s+change\s*,?\s*(except\s+)?(?:the\s+)?(?:ipc|crpc|evidence act|iea)?\s*(?:section\s+)?"
+                           r"(?:is\s+)?(?:included|presented|incorporated)\s+as\s+(?:a\s+)?sub-?\s?section(?:\s+in\s+\w+)?\s*\.?\s*$", re.I)
+
+EXACT, RESTRUCTURED, PARTIAL, RELATED, UNVERIFIED = "exact", "restructured", "partial", "related", "unverified"
+
+
+def tier(r: Dict) -> str:
+    """Five tiers; none of them is lawyer-verified (`human_verified` stays False).
+      exact         one provision to one provision; headings, texts and figures match after renaming (machine cross-check)
+      restructured  the table itself says only 'no change; included as a sub-section', headings equal, no figure differs
+      partial       modified, merged or split, or a figure/period differs, or the table records any other change
+      related       a neighbouring provision whose heading and text are not close: NOT an equivalent
+      unverified    a provision is missing from the corpus or nothing in the texts supports the pairing
+    Equal headings, unchanged figures or high text similarity alone never promote a record above `partial`."""
+    rel = r["relation"]
+    if rel == "exact":
+        return EXACT
+    if rel == "uncertain":
+        return UNVERIFIED
+    v, ch = r.get("verification") or {}, r.get("change") or {}
+    if (RENUMBER_ONLY.match(r.get("table_change_summary") or "") and (v.get("statute_heading_similarity") or 0) >= 0.8
+            and not ch.get("numbers_changed")):
+        return RESTRUCTURED
+    if (v.get("statute_heading_similarity") or 0) < 0.3 and (v.get("text_similarity") or 0) < 0.5:
+        return RELATED
+    return PARTIAL
+
+
 def old_law_refs_verified(refs: List[Tuple[str, str]], records: Optional[List[Dict]] = None) -> Tuple[bool, List[str]]:
     """For (historical act, section) pairs from a question: (all have an EXACT cross-checked mapping, descriptions).
     Anything partial, uncertain or absent keeps the answer unverified: compliance then sends it to a human."""
@@ -237,3 +267,15 @@ def old_law_refs_verified(refs: List[Tuple[str, str]], records: Optional[List[Di
         notes += [describe(r) for r in found[:2]]
         ok = ok and all(r["relation"] == "exact" for r in found)
     return ok, notes
+
+
+def old_law_refs_deliverable(refs: List[Tuple[str, str]], records: Optional[List[Dict]] = None) -> bool:
+    """True when every named historical provision has records and ALL of them are `exact` or `restructured`. This only decides
+    whether the answer is held for a lawyer; it never makes a mapping 'verified'."""
+    if not refs:
+        return False
+    for act, sec in refs:
+        found = [r for r in lookup(act, sec, records) if r["original_act"] == canonical_act(act)]
+        if not found or any(tier(r) not in (EXACT, RESTRUCTURED) for r in found):
+            return False
+    return True

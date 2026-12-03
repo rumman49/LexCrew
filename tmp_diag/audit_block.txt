@@ -1,0 +1,73 @@
+class AuditRegressions(unittest.TestCase):
+    """Defects found in the cross-pipeline audit; each fails on the pre-audit code."""
+
+    def test_flight_note_is_conditional_not_automatic(self):
+        from app.rag import jurisdiction as J
+        n = J.note("I committed murder in Delhi and then fled to Dubai. Will I be punished?")
+        self.assertIn("Trial in his absence is not automatic", n)
+        self.assertIn("only after a warrant has been issued", n)
+        self.assertIn("ten years or more", n)                       # BNSS 84(4): proclaimed offender only for serious offences
+        self.assertIn("ninety days after the charge is framed", n)  # BNSS 356(1) proviso
+        self.assertIn("extradition", n)
+        self.assertIn("none of these follows automatically", n)
+        for q in ("I am an Indian citizen and I stabbed someone in London", "A man killed another on an Air India flight",
+                  "An American citizen assaulted someone in Dubai, can Indian courts try him?"):
+            self.assertIn("separate", J.note(q))                     # arrest/extradition are kept apart from jurisdiction
+            self.assertNotIn("356", J.note(q))                       # trial in absence is a scenario-A matter only
+
+    def test_modality_not_in_the_text_is_rejected(self):
+        from app.agents.verify import _modality_problems as m
+        ev = "Provided that ... a person is convicted for the first time, shall upon return of the value of property, be punished with community service."
+        self.assertTrue(m("The punishment may include community service in addition to or instead of imprisonment and fine.", ev))
+        self.assertFalse(m("The person shall be punished with community service.", ev))
+
+    def test_scribe_gate_finds_the_short_answer_in_the_issue_first_layout(self):
+        from app.agents import answer_style as a
+        from app.agents.answer_plan import QuestionProfile
+        from app.agents.schemas import Claim, ClaimVerdict
+        def cv(t): return ClaimVerdict(claim=Claim(text=t, evidence_ids=["E1"], quote=t[:60]), status="verified", supported=True, evidence_ids=["E1"])
+        base = "Theft is punishable with imprisonment of either description for up to three years, or with fine, or with both."
+        rep = "For a second or subsequent conviction the punishment is rigorous imprisonment of not less than one year and up to five years, and fine."
+        text = ("## Issue\nWhat is the punishment for theft?\n\n## Short answer\n" + base + " " + rep + " [E1]\n\n## Relevant law\n- " + base + " [E1]\n\n"
+                "## Application\n- " + rep + " [E1]\n\n## Conclusion\nTheft is punished as above. [E1]")
+        ok, why = a.scribe_ok(text, [cv(base), cv(rep)], [], style="detailed", profile=QuestionProfile(intent="punishment"))
+        self.assertNotIn("short answer leaves out", why)            # the Issue section is not mistaken for the short answer
+
+    def test_old_pipeline_labels_the_mapping_tier(self):
+        from app.rag.law_mapping_service import get_law_mapping_service
+        svc = get_law_mapping_service()
+        self.assertIn("partial", svc._transition_line("IPC", "379"))
+        self.assertIn("NOT verified by a lawyer", svc._transition_line("IPC", "379"))
+        self.assertIn("restructured", svc._transition_line("IPC", "302"))
+        g = svc.get_transition_guidance("what is the punishment for murder", [])
+        self.assertNotIn("STATUTORY TRANSITION MAPPING", g)
+        self.assertIn("NOT VERIFIED BY A LAWYER", g)
+        self.assertIn("358", g)                                      # savings provisions are named
+
+    def test_catalogue_cheating_hurt_and_misappropriation_summaries(self):
+        from app.rag.law_mapping_service import OFFENSE_KEYWORDS_CATALOG as C
+        by = {c["name"].split(" /")[0].split(" (")[0]: c for c in C}
+        ch = by["Cheating"]
+        self.assertEqual(ch["new_sections"], ["318"])
+        self.assertNotIn("defined under BNS Section 316", ch["summary"])
+        self.assertIn("criminal breach of trust", ch["summary"])
+        hurt = by["Voluntarily Causing Hurt"]
+        self.assertIn("117", hurt["new_sections"])
+        self.assertNotIn("grievous hurt is BNS Section 118", hurt["summary"])
+        self.assertIn("not less than six months", by["Dishonest Misappropriation of Property"]["summary"])
+
+    @unittest.skipIf(R is None, "live corpus not available")
+    def test_every_catalogue_pin_exists_and_has_the_expected_heading(self):
+        from app.rag.hybrid_retriever import query_exact_provisions
+        from app.rag.law_mapping_service import OFFENSE_KEYWORDS_CATALOG as C
+        expected = {"Murder": {"103": "murder", "101": "murder", "105": "culpable homicide"}, "Theft": {"303": "theft", "305": "theft"},
+                    "Cheating": {"318": "cheating"}, "Voluntarily Causing Hurt": {"115": "hurt", "117": "grievous hurt", "118": "dangerous weapons"}}
+        for c in C:
+            for sec in c["new_sections"]:
+                got = query_exact_provisions(section_no=sec, act_needle=c["new_act"], limit=1)
+                self.assertTrue(got, f"{c['name']}: {c['new_act']} {sec} is not in the corpus")
+                for key, words in expected.items():
+                    if c["name"].startswith(key) and sec in words:
+                        self.assertIn(words[sec], (got[0].metadata.get("section_title") or "").lower(), f"{c['name']} {sec}")
+            for sec in c.get("pin", []):
+                self.assertTrue(query_exact_provisions(section_no=sec, act_needle=c["new_act"], limit=1), f"pin {sec}")

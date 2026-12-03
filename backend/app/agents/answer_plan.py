@@ -35,16 +35,16 @@ _AND_ALSO = re.compile(r"\b(?:and also|as well as|in addition|also explain|and w
 
 # Structures offered to the "structured" style; the question picks one (never one template for everything).
 STRUCTURES: Dict[str, List[str]] = {
-    "general": ["Issue", "Rule and application", "Conclusion"],
+    "general": ["Issue", "Rule", "Application", "Conclusion"],
     "provision": ["Provision", "Sub-sections and conditions", "Punishment and consequences"],
     "punishment": ["Provision", "Sub-sections and conditions", "Punishment and consequences"],
     "definition": ["Definition", "Conditions and exceptions", "Consequences"],
     "comparison": ["Provisions compared", "Differences", "Similarities", "Conclusion"],
     "judgment": ["Case background", "Legal question", "Court reasoning", "Decision"],
     "procedure": ["Procedure", "Steps", "Requirements", "Outcome"],
-    "scenario": ["Issue", "Rule and application", "Conclusion"],
-    "rights": ["Issue", "Rule and application", "Conclusion"],
-    "multi_part": ["Issue", "Rule and application", "Conclusion"],
+    "scenario": ["Issue", "Rule", "Application", "Conclusion"],
+    "rights": ["Issue", "Rule", "Application", "Conclusion"],
+    "multi_part": ["Issue", "Rule", "Application", "Conclusion"],
 }
 
 INTENT_GUIDE = {
@@ -246,13 +246,17 @@ def scribe_brief(profile: QuestionProfile, style: str) -> str:
         return ("A concise answer that goes straight to the point and still keeps EVERY qualification, condition, exception and "
                 "punishment among the statements that changes the answer. Only the heading '## Short answer'. No background.")
     if style == "detailed":
-        return ("'## Short answer' gives the direct answer. '## Details' explains it properly, organised in the order that suits the "
-                f"question ({guide}). Use every statement that is relevant, grouped logically; do not repeat the short answer.")
+        return ("'## Issue' states the legal question in one plain sentence. '## Short answer' gives the direct answer. '## Relevant "
+                "law' explains each relevant provision with its exact section and sub-section number in simple English "
+                f"({guide}). '## Application' connects those provisions to the situation in the question. '## Conclusion' sums up "
+                "the legal position in one or two sentences. Use every statement; do not repeat a sentence.")
     if style == "long":
-        return ("'## Short answer' gives the direct answer. '## Details' is a comprehensive explanation: use ### sub-headings for the "
-                "natural parts of this question and full paragraphs that explain how the statements connect, what each condition or "
-                f"qualification means and what follows from it ({guide}). Use all statements and the source quotations given. No "
-                "repetition, no filler, nothing the statements do not support.")
+        return ("'## Issue' states the legal question in one plain sentence. '## Short answer' gives the direct answer. '## Relevant "
+                "law' is a comprehensive explanation: use ### sub-headings for each provision and full paragraphs that explain how "
+                "the provisions connect, what each condition, exception or qualification means and what follows from it "
+                f"({guide}). '## Application' connects the law to the situation in the question. '## Conclusion' sums up the legal "
+                "position. Use all statements and the source quotations given. No repetition, no filler, nothing the statements "
+                "do not support.")
     if style == "structured":
         return ("Use these headings and only these, in this order, leaving out any heading the statements give nothing for: "
                 + ", ".join(f"'## {h}'" for h in profile.structure) + ". Each heading holds different content; never repeat a "
@@ -262,6 +266,6 @@ def scribe_brief(profile: QuestionProfile, style: str) -> str:
 
 def length_limits(style: Optional[str]) -> Dict[str, float]:
     """Padding guard for a model draft, as ratios of the verified material it must express (not word counts)."""
-    return {"short": {"over": 1.0, "plus": 220}, "simple": {"over": 2.5, "plus": 400}, "detailed": {"over": 2.5, "plus": 450},
-            "structured": {"over": 2.5, "plus": 450}, "long": {"over": 4.5, "plus": 900}}.get(style or "detailed",
+    return {"short": {"over": 1.0, "plus": 220}, "simple": {"over": 2.5, "plus": 400}, "detailed": {"over": 2.5, "plus": 1400},
+            "structured": {"over": 2.5, "plus": 700}, "long": {"over": 4.5, "plus": 1300}}.get(style or "detailed",
                                                                                               {"over": 2.5, "plus": 450})

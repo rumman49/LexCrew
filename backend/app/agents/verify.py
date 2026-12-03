@@ -159,13 +159,36 @@ def _operative_problems(claim: Claim, evidence_text: str) -> List[str]:
     return [f"outcome term(s) not in cited evidence: {miss}"] if miss else []
 
 
-def _identifier_problems(claim: Claim, full: str) -> List[str]:
+_YEAR = re.compile(r"^(?:18|19|20)\d\d$")
+
+
+def _jurisdiction_problems(claim_text: str, question: str) -> List[str]:
+    """A foreign national's offence abroad is not within the BNS merely because of the offence (BNS 1(4)/(5) give conditions).
+    An unconditional 'the BNS applies' claim for that case contradicts the text it paraphrases, so it is rejected."""
+    if not question:
+        return []
+    from app.rag.jurisdiction import scenario
+    if scenario(question) != "C":
+        return []
+    t = claim_text or ""
+    if re.search(r"\b(applies|applicable|liable|punishable|prosecut\w*|covered)\b", t, re.I) and \
+            not re.search(r"\b(if|only|unless|provided|where|another|not|cannot|except|computer resource|registered)\b", t, re.I):
+        return ["unconditional claim that the BNS reaches a foreign national's offence abroad; BNS 1(4)/(5) apply only on conditions"]
+    return []
+
+
+def _identifier_problems(claim: Claim, full: str, question: str = "") -> List[str]:
     """Hard checks, independent of wording: numbers, provision numbers and act names must exist in the evidence."""
     out: List[str] = _operative_problems(claim, full)
     missing_nums = numbers(claim.text) - numbers(full)
+    # a year the user wrote (a date condition such as "after 1 July 2024") may be echoed; no other number may
+    missing_nums -= {n for n in numbers(question) if _YEAR.match(n)}
     if missing_nums:
         out.append(f"numbers not in cited evidence: {sorted(missing_nums)}")
     out += _penalty_problems(claim.text, full)
+    out += _fine_conjunction_problems(claim.text, full)
+    out += _modality_problems(claim.text, full)
+    out += _jurisdiction_problems(claim.text, question)
     missing_dur = durations(claim.text) - durations(full)
     if missing_dur and not missing_nums:
         out.append(f"duration not stated in cited evidence: {sorted(missing_dur)}")
@@ -177,6 +200,45 @@ def _identifier_problems(claim: Claim, full: str) -> List[str]:
         name = " ".join(norm(re.sub(r"^The\s+", "", m.strip())))
         if name not in plain:
             out.append(f"act '{m.strip()}' is not in cited evidence")
+    return out
+
+
+# Phrases that change WHAT a provision does. A claim may use them only if the cited text does ("may include community service in
+# addition to or instead of imprisonment" rested on a proviso that says the person "shall be punished with community service").
+_MODALITY = re.compile(r"\b(in addition to|instead of|in lieu of|alternatively|at the (?:court's|discretion)|may also include)\b", re.I)
+
+
+def _modality_problems(claim_text: str, evidence_text: str) -> List[str]:
+    claim_m = {m.group(1).lower() for m in _MODALITY.finditer(claim_text or "")}
+    ev_m = {m.group(1).lower() for m in _MODALITY.finditer(evidence_text or "")}
+    missing = sorted(claim_m - ev_m)
+    return [f"the claim says '{', '.join(missing)}' but the cited text does not" ] if missing else []
+
+
+_FINE_AND = re.compile(r"\band\s+(?:shall\s+)?(?:also\s+)?(?:be\s+liable\s+to\s+)?(?:with\s+)?(?:a\s+)?fine\b", re.I)
+_FINE_OR = re.compile(r"\bor\s+(?:with\s+)?(?:a\s+)?fine\b|\bor\s+(?:with\s+)?both\b|and/or", re.I)
+
+
+def _fine_conjunction_problems(claim_text: str, evidence_text: str) -> List[str]:
+    """'Imprisonment up to six months OR fine or both' and 'imprisonment up to one year AND fine' are different punishments.
+    A claim that states a term with the fine as an addition must rest on text that makes it one for THAT term, and the reverse.
+    Checked only when both the claim and the evidence sentence carrying the same term are unambiguous."""
+    out: List[str] = []
+    ev_sents = [s for s in re.split(r"(?<=[.;:])\s+|\n+", evidence_text or "") if re.search(r"\bfine\b", s, re.I)]
+    for sent in re.split(r"(?<=[.;])\s+", claim_text or ""):
+        durs = durations(sent)
+        c_and, c_or = bool(_FINE_AND.search(sent)), bool(_FINE_OR.search(sent))
+        if not durs or c_and == c_or:
+            continue
+        rel = [s for s in ev_sents if durs & durations(s)]
+        if not rel:
+            continue
+        e_or = any(_FINE_OR.search(s) for s in rel)
+        e_and = any(_FINE_AND.search(s) and not _FINE_OR.search(s) for s in rel)
+        if c_and and e_or and not e_and:
+            out.append(f"for {sorted(durs)} the cited text makes the fine an alternative ('or with fine'), not an addition")
+        if c_or and e_and and not e_or:
+            out.append(f"for {sorted(durs)} the cited text adds the fine to imprisonment ('and with fine'), it is not an alternative")
     return out
 
 
@@ -218,7 +280,7 @@ def check_claim(claim: Claim, ev: Dict[str, EvidenceItem], pool: Optional[List[E
             and e.kind == cited[0].kind and e.title == cited[0].title
             and (e.kind == "judgment" or _provkey(e) == _provkey(cited[0]))]
     ident_text = full + " " + " ".join(e.text for e in sibs)
-    reasons += _identifier_problems(claim, ident_text)
+    reasons += _identifier_problems(claim, ident_text, question)
     reasons += _attribution_problems(claim, cited + sibs)
 
     # judgments: a holding must rest on the court's own words, not on counsel's submissions or the facts
@@ -237,7 +299,11 @@ def check_claim(claim: Claim, ev: Dict[str, EvidenceItem], pool: Optional[List[E
     cov = _coverage(claim.text, full)
     neg_claim = {w for w in norm(claim.text) if w in _NEG}
     neg_ev = {w for w in norm(full) if w in _NEG}
-    if neg_claim - neg_ev:
+    # A negative answer rarely uses the statute's own negative word ("No, a child cannot be punished" rests on "shall not
+    # apply to a child"). It passes when its own verbatim quote is found in the cited text AND that quote is itself negative;
+    # without such a quote the old rule stands (every negative word of the claim must occur in the cited text).
+    quoted_negative = quote_ok and any(w in _NEG for w in norm(claim.quote))
+    if neg_claim - neg_ev and not quoted_negative:
         reasons.append(f"claim is negated ({sorted(neg_claim - neg_ev)}) but the cited evidence is not")
         return verdict("needs_check", ["negation"], cov)
     off_topic = _relevance_problem(claim, question, cited)
@@ -255,7 +321,7 @@ def check_claim(claim: Claim, ev: Dict[str, EvidenceItem], pool: Optional[List[E
     others = sibs
     if others:
         pooled = full + " " + " ".join(e.text for e in others)
-        if _coverage(claim.text, pooled) >= POOLED_MIN and not _identifier_problems(claim, pooled):
+        if _coverage(claim.text, pooled) >= POOLED_MIN and not _identifier_problems(claim, pooled, question):
             helpers = [e.id for e in others if _coverage(claim.text, e.text) > 0]
             return verdict("verified", ["multi-source"], _coverage(claim.text, pooled),
                            [e.id for e in cited] + helpers)

@@ -39,8 +39,9 @@ class Claim(BaseModel):
     quote: str = ""                  # verbatim words from the cited evidence that support the claim
     confidence: str = ""             # the model's own estimate (high/medium/low): informational, never used to verify
     uncertainty: str = ""            # what the model says it is unsure of
+    role: str = ""                   # answer | law | application | exception: where the claim belongs in the answer layout
 
-    @field_validator("text", "quote", "claim_id", "confidence", "uncertainty", mode="before")
+    @field_validator("text", "quote", "claim_id", "confidence", "uncertainty", "role", mode="before")
     @classmethod
     def _s(cls, v):
         return "" if v is None else str(v).strip()

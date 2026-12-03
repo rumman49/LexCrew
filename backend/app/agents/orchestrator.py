@@ -137,6 +137,13 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
         return _decline(q, {"agents": [], "topics": [], "sub_questions": [q]}, ctx, t0, f"out of scope: {why}", None,
                         {"claims": [], "rejected_claims": []})
 
+    from app.agents.clarify import needs_clarification
+    ask = needs_clarification(q)
+    if ask:
+        ctx.emit("supervisor", "clarification_requested", "completed", "The question is ambiguous: asking one clarifying question")
+        return _result(ctx, t0, status="answered", answer=ask, plan={"agents": [], "topics": [], "sub_questions": [q]},
+                       store=None, claims=[], compliance=None, needs_clarification=True)
+
     gset = registry.global_settings()
     ctx.emit("supervisor", "plan_started", "working", "Creating the execution plan", input_summary=_clip(q))
     tp = time.time()
@@ -163,6 +170,13 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
     ctx.step("evidence", "ok", 0, items=len(store.items),
              by_kind={k: len(store.of_kind(k)) for k in ("legislation", "rule", "judgment")})
     base = dict(plan=plan, external_findings=external, claims=[], rejected_claims=[])
+    from app.agents.clarify import ambiguous_provision
+    ask = ambiguous_provision(q, store.items)
+    if ask:
+        ctx.emit("supervisor", "clarification_requested", "completed", "A section is named without its Act: asking which Act is meant")
+        for a_id in ("legal_analysis",):
+            ctx.emit(a_id, "skipped", "skipped", "Waiting for the user to name the Act")
+        return _result(ctx, t0, status="answered", answer=ask, store=store, needs_clarification=True, compliance=None, **base)
     if not store.items:
         ctx.emit("legal_analysis", "skipped", "skipped", "No evidence was retrieved, so there is nothing to analyse")
         return _decline(q, plan, ctx, t0, "no evidence retrieved", store, {k: v for k, v in base.items() if k != "plan"})
@@ -257,6 +271,8 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
         ctx.step("citation_checker", "extractive_fallback", 0, verified=len(fb_ok), rejected=len(fb_bad))
         if fb_ok:
             verified, rejected = fb_ok, rejected + fb_bad
+    if style is not None and verified and not ablated("statute_text"):
+        verified = verified + _statute_text(q, verified, store, profile)
     verified, final_violations = validate_final_claims(verified, rejected, store.items, q)     # last deterministic gate
     ctx.step("citation_checker", "ok", (time.time() - t2) * 1000, verified=len(verified), rejected=len(rejected),
              final_violations=len(final_violations))
@@ -282,16 +298,25 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
     # Compliance (deterministic)
     # The transition table's provenance is not verified against an official comparative schedule, so a mapping is
     # never treated as established fact: old-law questions answered from new-law text always go to a human.
-    mapping_ok, mapping_notes = False, []
+    mapping_ok, mapping_notes, mapping_deliverable = False, [], False
     if plan.get("old_law_refs"):
         from app.rag.statute_mapping import old_law_refs_verified
         mapping_ok, mapping_notes = old_law_refs_verified(plan["old_law_refs"])
+        from app.rag.statute_mapping import old_law_refs_deliverable
+        mapping_deliverable = old_law_refs_deliverable(plan["old_law_refs"])     # exact or table-stated renumbering only
+    try:
+        from app.rag.legal_transition import transition_notes
+        tn = transition_notes(q, plan.get("old_law_refs") or [], [{"act_name": e.title, **(e.meta or {})} for e in used])
+        if tn:
+            mapping_notes = tn              # the mapping-aware text replaces the generic "no mapping asserted" line
+    except Exception as e:                  # a note must never break an answer
+        ctx.step("transition_notes", "failed", 0, error=str(e)[:120])
     t3 = time.time()
     ctx.emit("citation_checker", "handoff", "completed", "Verified claims sent to compliance", to="compliance")
     ctx.emit("compliance", "started", "working", "Evaluating legal risks", parent="citation_checker",
              input_summary=f"{len(verified)} verified claim(s), {len(rejected)} rejected")
     comp = run_compliance(plan, verified, rejected, used, objections, status_issues(used),
-                          detect_conflicts(used, set(plan["states"])), gaps + mapping_notes, mapping_ok, amendment_note(used))
+                          detect_conflicts(used, set(plan["states"])), gaps + mapping_notes, mapping_ok or mapping_deliverable, amendment_note(used))
     ctx.step("compliance", "ok", 0, risk=comp["risk"], human_review=comp["requires_human_review"])
     ctx.emit("compliance", "completed", "completed", "Risk assessment complete", parent="citation_checker",
              duration_ms=(time.time() - t3) * 1000, risk=comp["risk"], flags=len(comp.get("flags", [])),
@@ -325,6 +350,7 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
             ctx.emit("compliance", "handoff", "completed", "Verified claims sent to the writer", to="scribe")
             ctx.emit("scribe", "started", "working", "Writing the final answer", parent="compliance",
                      input_summary=f"{len(verified)} verified claim(s), style: {style}")
+            ctx.max_calls = max(ctx.max_calls, ctx.llm_calls + 1)      # the writer is its own stage: the analysis budget never starves it
             body, why = run_scribe(ctx, q, verified, comp["answer_notes"], style, profile, ev_by_id)
             if body:
                 answer = body.rstrip() + "\n\n" + important_block(comp["answer_notes"], lang)
@@ -372,17 +398,46 @@ def _run(ctx: RunContext, t0: float, q: str, languages, retriever, use_external:
                    simple_explanation=explanations, **base)
 
 
+STATUTE_TEXT_ITEMS, STATUTE_TEXT_PER_ITEM, STATUTE_TEXT_MAX = 3, 2, 4
+
+
+def _statute_text(question: str, verified: List[ClaimVerdict], store: EvidenceStore, profile) -> List[ClaimVerdict]:
+    """The model's claims often name a provision and leave out what it actually says (the term of imprisonment, 'or with fine',
+    the sub-section for a person in charge). For each statutory provision the verified claims already rely on, the sentences of
+    that provision that best match the question are added verbatim as "law" claims, unless the verified claims already cover
+    them. Nothing is generated and no new source is introduced: the text is quoted from evidence the answer already cites, and
+    it goes through the same verifier."""
+    from app.agents.verify import _content_words
+    by = store.by_id()
+    used = list(dict.fromkeys(i for v in verified for i in (v.evidence_ids or v.claim.evidence_ids) if i in by and by[i].kind != "judgment"))
+    have = _content_words(" ".join(v.claim.text + " " + v.claim.quote for v in verified))
+    out: List[Claim] = []
+    for c in extractive_claims(question + " punishment shall", [by[i] for i in used[:STATUTE_TEXT_ITEMS]], max_items=STATUTE_TEXT_ITEMS,
+                               per_item=STATUTE_TEXT_PER_ITEM + (2 if profile.wants_all else 0)):
+        cw = _content_words(c.text)
+        if cw and len(cw & have) / len(cw) < 0.75:
+            c.role, c.claim_id = "law", f"S{len(out) + 1}"
+            out.append(c)
+            have |= cw
+    ok, _ = verify_claims(out[:STATUTE_TEXT_MAX], store.items, question)
+    return ok
+
+
 def _drop_echoes(question: str, verified: List[ClaimVerdict]):
     """A claim that only restates the question adds no legal content; it must not count as a verified answer."""
     from app.agents.verify import _content_words
-    qw, keep, drop = _content_words(question), [], []
+    qw, keep, echo = _content_words(question), [], []
     for v in verified:
         cw = _content_words(v.claim.text)
-        if cw and qw and len(cw & qw) / len(cw) >= 0.8 and len(cw) <= 12:
-            drop.append(ClaimVerdict(claim=v.claim, supported=False, status="rejected",
-                                     reasons=["restates the question without adding legal content"], coverage=v.coverage))
-        else:
-            keep.append(v)
+        (echo if cw and qw and len(cw & qw) / len(cw) >= 0.8 and len(cw) <= 12 else keep).append(v)
+    if keep:
+        # With verified legal content beside it, a verified claim in the question's own words IS the direct answer
+        # ("Yes, school staff can be punished ..."): it leads the answer instead of being discarded.
+        for v in echo:
+            v.claim.role = v.claim.role or "answer"
+        return [v for v in verified if v in keep or v in echo], []
+    drop = [ClaimVerdict(claim=v.claim, supported=False, status="rejected",
+                         reasons=["restates the question without adding legal content"], coverage=v.coverage) for v in echo]
     return keep, drop
 
 
@@ -393,6 +448,7 @@ def _explain(ctx: RunContext, answer: str, langs: List[str], style: Optional[str
         return out
     for lang in langs:
         te = time.time()
+        ctx.max_calls = max(ctx.max_calls, ctx.llm_calls + 2)          # the explainer (and its one retry) has its own budget
         ctx.emit("explainer", "started", "working", "Preparing final answer", parent="compliance",
                  input_summary=f"Verified answer, language: {lang}")
         text = run_explainer(ctx, answer, lang, style)

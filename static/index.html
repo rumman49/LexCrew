@@ -186,7 +186,7 @@ function watch(body, id, chatId) {
 const STYLES = { short: "Short", detailed: "Detailed", long: "Long", simple: "Simple English", structured: "Structured" };
 
 function compactReply(data) {
-  return { q: data.q || "", style: data.style || "detailed", text: data.text || "", citations: (data.citations || []).slice(0, 8).map(c => ({
+  return { q: data.q || "", style: data.style || "detailed", text: data.text || "", clarify: !!data.needs_clarification, citations: (data.citations || []).slice(0, 8).map(c => ({
     name: c.legal_reference || c.doc_name || c.act_name || "Source", no: c.source_no || "",
     snippet: String(c.snippet || c.text || "").slice(0, 700) })) };
 }
@@ -205,7 +205,7 @@ function showReply(body, reply, animate) {
     }
     body.append(details);
   }
-  if (reply.q) {
+  if (reply.q && !reply.clarify) {
     const row = el("div", "restyle");
     row.append(el("span", "label", "Ask again as"));
     for (const [key, name] of Object.entries(STYLES)) {
@@ -364,7 +364,7 @@ async function send(text, style) {
     const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());   // a retried POST maps to the same run
     const post = () => fetch("/api/ask/stream", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: text, session_id: chat.id, provider, model: provider, style, request_id: requestId }),
+      body: JSON.stringify({ query: text, session_id: chat.id, client_id: clientId(), provider, model: provider, style, request_id: requestId }),
     });
     let response = await post();
     if (!response.ok) {
@@ -425,7 +425,7 @@ async function send(text, style) {
     clearTimeout(timer);
     if (!last) throw new Error("the answer stopped early");
     if (last.type === "error") throw new Error(last.text);
-    finish({ type: "answer", text: last.answer || "", citations: last.citations || [] });
+    finish({ type: "answer", text: last.answer || "", citations: last.citations || [], needs_clarification: !!last.needs_clarification });
   } catch (error) {
     finish({ type: "error", text: `Could not get an answer: ${error.message}` });
   }

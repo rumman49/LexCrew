@@ -102,7 +102,8 @@ def from_document(doc: Document, eid: str, source_agent: str) -> EvidenceItem:
         source_version=str(m.get("version") or m.get("decision_date") or m.get("act_year") or ""),
         score=float(score) if isinstance(score, (int, float)) else None,
         meta={k: m.get(k) for k in ("document_type", "section_no", "article_no", "rule_no", "section_title", "parent_act",
-                                    "amended_by", "document_name", "source_url", "chunk_id") if m.get(k) is not None})
+                                    "amended_by", "document_name", "source_url", "chunk_id", "replaces_legacy", "mapped_provision",
+                                    "retrieval_via", "cited_by") if m.get(k) is not None})
 
 
 def _key(item: EvidenceItem) -> str:
@@ -171,6 +172,9 @@ def header(e: EvidenceItem) -> str:
         bits.append("Central" if e.jurisdiction == "Central" else (f"{e.jurisdiction} only" if e.jurisdiction else ""))
         if e.status and e.status not in ("in_force", "decided"):
             bits.append(f"STATUS: {e.status.upper()}")
+        if e.meta.get("retrieval_via") == "cross_reference":
+            by = e.meta.get("cited_by")
+            bits.append("CONNECTED PROVISION" + (f": section {by} refers to it, read the two together" if by else ""))
     return " | ".join(b for b in bits if b)
 
 

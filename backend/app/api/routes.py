@@ -58,6 +58,7 @@ class AskRequest(BaseModel):
     query: Optional[str] = None
     question: Optional[str] = None
     session_id: Optional[str] = None
+    client_id: Optional[str] = None      # the browser's own random id: owner of the runs it starts
     provider: Optional[str] = None
     model_name: Optional[str] = None
     model: Optional[str] = None
@@ -260,8 +261,10 @@ _persisted: "OrderedDict[str, str]" = OrderedDict()      # run_id -> session_id:
 
 
 def _owner(req) -> str:
-    import hashlib
-    return hashlib.sha1((req.session_id or "").encode()).hexdigest()[:10] if req.session_id else ""
+    """Who started the run: the browser's own id when it sends one (the 3D room lists a browser its own runs by it),
+    else the chat id."""
+    from app.agents.events import owner_key
+    return owner_key(getattr(req, "client_id", None) or req.session_id)
 
 
 def _agent_style(req_style, fallback: str) -> str:
@@ -312,7 +315,10 @@ def _finish_chat(put, db, run_id: str, result, user_query: str, style: str, prov
         put({"type": "error", "text": "This run was cancelled.", "run_id": run_id})
         return
     answer = result.get("answer") or ""
-    if style == "simple" and result.get("status") == "answered":
+    clarify = bool(result.get("needs_clarification"))      # a question back to the user: shown as plain text, never re-laid-out
+    if clarify:
+        pass
+    elif style == "simple" and result.get("status") == "answered":
         answer = (result.get("simple_explanation") or {}).get("english") or answer
     elif result.get("status") == "answered" and "## " not in answer:
         lang = "hindi" if re.search(r"[\u0900-\u097F]", user_query) else "english"
@@ -322,7 +328,8 @@ def _finish_chat(put, db, run_id: str, result, user_query: str, style: str, prov
             pass
     payload = {"answer": answer, "citations": result.get("citations") or [], "provider": provider, "run_id": run_id,
                "run_status": result.get("status"), "style": style, "verification": None,
-               "scribe_used_model_text": (result.get("scribe") or {}).get("used_model_text")}
+               "scribe_used_model_text": (result.get("scribe") or {}).get("used_model_text"),
+               "needs_clarification": clarify}
     if cached_meta:
         payload.update(cached_meta)
     if run_id in _persisted and not cached_meta:
